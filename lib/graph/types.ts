@@ -1,5 +1,9 @@
 export type GraphNodeType = "focus" | "class" | "root" | "individual" | "property" | "external" | "unexplored";
-export type GraphEdgeType = "subClassOf" | "equivalentClass" | "disjointWith" | "seeAlso";
+/**
+ * "relation" carries any other class-to-class link (an object property, for
+ * example); its `label` names the property.
+ */
+export type GraphEdgeType = "subClassOf" | "equivalentClass" | "disjointWith" | "seeAlso" | "relation";
 
 export interface OntologyGraphNode {
   id: string;
@@ -15,6 +19,8 @@ export interface OntologyGraphEdge {
   source: string;
   target: string;
   edgeType: GraphEdgeType;
+  /** Display name for a "relation" edge; other types have fixed names. */
+  label?: string;
 }
 
 export interface GraphData {

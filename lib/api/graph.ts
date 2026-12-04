@@ -16,9 +16,17 @@ const graphResponse = z.object({
     id: z.string(),
     source: z.string(),
     target: z.string(),
-    edge_type: z.enum(["subClassOf", "equivalentClass", "disjointWith", "seeAlso"]),
+    // Any other value names a class-to-class property; it draws as a labelled "relation".
+    edge_type: z.string().min(1),
+    label: z.string().nullish(),
   })),
 });
+
+/** "ex:treatedBy" or "…#treated_by" → "treated by". */
+function humanize(name: string): string {
+  const local = name.split(/[#/:]/).filter(Boolean).pop() ?? name;
+  return local.replace(/[_-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().trim() || name;
+}
 
 interface GraphRequestOptions {
   branch?: string;
@@ -81,10 +89,12 @@ export async function getEntityGraph(
       ...(node.child_count != null && { childCount: node.child_count }),
     })),
     // ELK expects subclass edges to point from child to parent.
-    edges: edges.map(({ id, source, target, edge_type: edgeType }) =>
-      edgeType === "subClassOf"
-        ? { id, source: target, target: source, edgeType }
-        : { id, source, target, edgeType },
-    ),
+    edges: edges.map(({ id, source, target, edge_type: edgeType, label }) => {
+      if (edgeType === "subClassOf") return { id, source: target, target: source, edgeType };
+      if (edgeType === "equivalentClass" || edgeType === "disjointWith" || edgeType === "seeAlso") {
+        return { id, source, target, edgeType };
+      }
+      return { id, source, target, edgeType: "relation" as const, label: label || humanize(edgeType) };
+    }),
   };
 }

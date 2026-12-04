@@ -24,7 +24,7 @@ beforeEach(() => {
   fetchBoundary.mockReset().mockImplementation(async input => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("/classes/graph")) return graph(url);
-    if (url.pathname.endsWith("/ancestors")) return json({ nodes: [] });
+    if (url.pathname.endsWith("/ancestors") || url.pathname.endsWith("/children")) return json({ nodes: [] });
     if (url.pathname.endsWith("/search")) return json({ results: [] });
     if (url.pathname.includes("/classes/")) {
       const target = decodeURIComponent(url.pathname.split("/classes/")[1]);
@@ -45,11 +45,11 @@ describe("graph with real React Flow, ELK layout, nodes and API loading", () => 
     fetchBoundary.mockImplementation(async input => {
       const url = new URL(String(input));
       if (url.pathname.endsWith("/classes/graph")) return graph(url);
-      if (url.pathname.endsWith("/ancestors")) return json({ nodes: [] });
+      if (url.pathname.endsWith("/ancestors") || url.pathname.endsWith("/children")) return json({ nodes: [] });
       const target = decodeURIComponent(url.pathname.split("/classes/")[1]);
       const index = names.findIndex(name => iri(name) === target);
       if (index < 0) throw new Error(`Unexpected graph request: ${url.pathname}`);
-      return json({ iri: target, labels: [{ value: names[index], lang: "en" }], comments: [], parent_iris: [], annotations: [], deprecated: false, equivalent_iris: index < names.length - 1 ? [iri(names[index + 1])] : [], disjoint_iris: [] });
+      return json({ iri: target, labels: [{ value: names[index], lang: "en" }], comments: [], parent_iris: index < names.length - 1 ? [iri(names[index + 1])] : [], annotations: [], deprecated: false, equivalent_iris: [], disjoint_iris: [] });
     });
     const navigate = vi.fn();
     render(<OntologyGraph {...props} onNavigateToClass={navigate} />);
@@ -122,13 +122,13 @@ describe("graph with real React Flow, ELK layout, nodes and API loading", () => 
 
   it("renders the empty selection without requesting graph data", () => {
     render(<OntologyGraph {...props} focusIri={null} />);
-    expect(screen.getByText("Select a class to view its relationship graph")).toBeDefined();
+    expect(screen.getByText("Pick a class")).toBeDefined();
     expect(fetchBoundary).not.toHaveBeenCalled();
   });
 });
 
 
-it("fits the viewport again after zooming with the real graph controls", async () => {
+it("centres on the focus again after zooming with the real graph controls", async () => {
   const { container } = render(<OntologyGraph {...props} />);
   await screen.findByRole("button", { name: "Parent" });
   const viewport = container.querySelector('.react-flow__viewport') as HTMLElement;
@@ -138,6 +138,6 @@ it("fits the viewport again after zooming with the real graph controls", async (
   await waitFor(() => expect(viewport.style.transform).not.toBe(fitted));
   const zoomed = viewport.style.transform;
   const scale = (transform: string) => Number(transform.match(/scale\(([^)]+)\)/)![1]);
-  fireEvent.click(screen.getByRole('button', { name: 'Fit view' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Center on focus' }));
   await waitFor(() => expect(scale(viewport.style.transform)).toBeLessThan(scale(zoomed)));
 });
