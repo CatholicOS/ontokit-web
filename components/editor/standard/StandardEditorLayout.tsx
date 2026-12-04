@@ -71,6 +71,9 @@ import { extractTreeLabelMap } from "@/lib/graph/buildGraphData";
 import { useAnnounce } from "@/components/ui/ScreenReaderAnnouncer";
 
 export interface StandardEditorLayoutProps {
+  /** Review mode owns Tree versus Graph; when set, the review bar and URL control the graph pane. */
+  reviewView?: "tree" | "graph";
+  onReviewViewChange?: (view: "tree" | "graph") => void;
   projectId: string;
   accessToken?: string;
   activeBranch?: string;
@@ -310,7 +313,13 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
   const [treePanelWidth, setTreePanelWidth] = useState(320);
 
   // Graph view state
-  const [showGraph, setShowGraph] = useState(false);
+  const { reviewView, onReviewViewChange } = props;
+  const [ownShowGraph, setOwnShowGraph] = useState(false);
+  const showGraph = reviewView ? reviewView === "graph" : ownShowGraph;
+  const setShowGraph = useCallback((show: boolean) => {
+    if (!reviewView) setOwnShowGraph(show);
+    else if (show !== (reviewView === "graph")) onReviewViewChange?.(show ? "graph" : "tree");
+  }, [reviewView, onReviewViewChange]);
 
   // Entity tab state
   const [activeTab, setActiveTab] = useState<EntityTab>("classes");
@@ -327,7 +336,8 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     const handler = (iri: string, type?: string) => {
       // Always exit graph view first — otherwise the user clicks a lint issue
       // and stays staring at the graph instead of the entity they navigated to.
-      setShowGraph(false);
+      // Review keeps the view the reviewer chose while Previous and Next move.
+      if (!reviewView) setShowGraph(false);
       if (type === "property") {
         setActiveTab("properties");
         setSelectedPropertyIri(iri);
@@ -348,7 +358,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
         entityNavigationRef.current = null;
       }
     };
-  }, [entityNavigationRef, navToNode]);
+  }, [entityNavigationRef, navToNode, reviewView, setShowGraph]);
 
   // Mirror the active-tab selection into the shared store so cross-page chrome
   // (e.g. the Viewer/Editor switcher, the side-page Back-to-project link via
@@ -451,7 +461,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
       const tree = pane.querySelector<HTMLElement>('[role="tree"][tabindex], [role="tree"]');
       (tree && tree.tabIndex >= 0 ? tree : pane).focus({ preventScroll: true });
     });
-  }, [mobileKey]);
+  }, [mobileKey, setShowGraph]);
   // On a phone the details sit on their own history entry (see
   // pushMobileDetailEntry), so the device's Back returns to the tree. The
   // on-screen Back control goes through history too, keeping the two in step.
@@ -542,7 +552,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     setSuggestionIntent({ iri, kind, projectId, branch: activeBranch });
     setShowGraph(false);
     selectClassFromTree(iri);
-  }, [activeBranch, projectId, selectClassFromTree]);
+  }, [activeBranch, projectId, selectClassFromTree, setShowGraph]);
   const selectPropertyFromTree = useCallback((iri: string) => {
     openMobileDetail();
     setSelectedPropertyIri(iri);
@@ -564,7 +574,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     setActiveTab(tab);
     setMobileDismissedKey(mobileSelectionKey(tab, tabSelection));
     if (isSinglePaneViewport()) setShowGraph(false);
-  }, [selectedIri, selectedPropertyIri, selectedIndividualIri]);
+  }, [selectedIri, selectedPropertyIri, selectedIndividualIri, setShowGraph]);
 
   const handleSearchSelect = (iri: string) => {
     openMobileDetail();

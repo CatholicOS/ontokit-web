@@ -31,6 +31,11 @@ interface BranchSelectorProps {
   canCreateBranch?: boolean;
   /** Whether the selector is read-only (e.g. unauthenticated users) */
   readOnly?: boolean;
+  /**
+   * A branch the editor moved to without the selector, as review mode does on
+   * entry and Exit. The selector follows; a switch it cannot make leaves it as it was.
+   */
+  requestedBranch?: string;
 }
 
 export function BranchSelector({
@@ -38,6 +43,7 @@ export function BranchSelector({
   onBranchChange,
   canCreateBranch = false,
   readOnly = false,
+  requestedBranch,
 }: BranchSelectorProps) {
   const {
     branches,
@@ -68,6 +74,13 @@ export function BranchSelector({
       onBranchChange?.(currentBranch);
     }
   }, [currentBranch, onBranchChange]);
+
+  useEffect(() => {
+    if (!requestedBranch || requestedBranch === currentBranch) return;
+    void switchBranch(requestedBranch).catch(() => undefined);
+    // Only a new request moves the selector; a later manual switch stands.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedBranch]);
 
   const handleSwitchBranch = async (name: string) => {
     if (name === currentBranch) {

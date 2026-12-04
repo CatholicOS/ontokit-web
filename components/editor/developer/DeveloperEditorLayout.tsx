@@ -78,6 +78,9 @@ const OntologyGraph = dynamic(
 type DeveloperView = "tree" | "source" | "graph";
 
 export interface DeveloperEditorLayoutProps {
+  /** Review mode owns Tree versus Graph; when set, the review bar and URL control the view. */
+  reviewView?: "tree" | "graph";
+  onReviewViewChange?: (view: "tree" | "graph") => void;
   projectId: string;
   accessToken?: string;
   activeBranch?: string;
@@ -343,7 +346,13 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
     }
   }, [undoAction, toast, handleUndo, clearUndo]);
 
-  const [viewMode, setViewMode] = useState<DeveloperView>("tree");
+  const { reviewView, onReviewViewChange } = props;
+  const [ownViewMode, setOwnViewMode] = useState<DeveloperView>("tree");
+  const viewMode: DeveloperView = reviewView ?? ownViewMode;
+  const setViewMode = useCallback((mode: DeveloperView) => {
+    if (!reviewView) setOwnViewMode(mode);
+    else if (mode !== "source" && mode !== reviewView) onReviewViewChange?.(mode);
+  }, [reviewView, onReviewViewChange]);
   const [detailTab, setDetailTab] = useState("detail");
   const toolbarRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -399,7 +408,8 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
         if (!onSourceDraftChange && viewMode === "source" && sourceEditorRef.current) {
           setSourceContent(sourceEditorRef.current.getValue());
         }
-        setViewMode("tree");
+        // Review keeps the view the reviewer chose while Previous and Next move.
+        if (!reviewView) setViewMode("tree");
       }
       if (type === "property") {
         setActiveTab("properties");
@@ -423,7 +433,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
         entityNavigationRef.current = null;
       }
     };
-  }, [entityNavigationRef, navToNode, setScrollIri, viewMode, sourceEditorRef, setSourceContent, onSourceDraftChange]);
+  }, [entityNavigationRef, navToNode, setScrollIri, viewMode, sourceEditorRef, setSourceContent, onSourceDraftChange, reviewView, setViewMode]);
 
   // Mirror the active-tab selection into the shared store so cross-page chrome
   // (e.g. the Viewer/Editor switcher, the side-page Back-to-project link via
@@ -502,7 +512,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
       setSourceContent(sourceEditorRef.current.getValue());
     }
     setViewMode(mode);
-  }, [viewMode, sourceEditorRef, setSourceContent, onSourceDraftChange]);
+  }, [viewMode, sourceEditorRef, setSourceContent, onSourceDraftChange, setViewMode]);
 
   const handleNavigateToSource = useCallback((iri: string) => {
     setViewMode("source");
@@ -510,7 +520,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
     if (sourceEditorRef.current && sourceIriIndex.size > 0) {
       sourceEditorRef.current.scrollToIri(iri);
     }
-  }, [sourceIriIndex, sourceEditorRef, setPendingScrollIri]);
+  }, [sourceIriIndex, sourceEditorRef, setPendingScrollIri, setViewMode]);
 
   const layout = (
     <div className="flex h-full min-w-0 flex-col max-md:h-auto">
