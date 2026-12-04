@@ -103,3 +103,9 @@ export function changeSummary(item: CompareItem) {
 export function countLabel(count: number, singular: string, plural = `${singular}s`) {
   return `${count.toLocaleString("en-US")} ${count === 1 ? singular : plural}`;
 }
+
+/** Sentence-case words for an API entity type such as `object_property`. */
+export function entityTypeLabel(type: string | null | undefined): string {
+  const words = (type ?? "").replaceAll("_", " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : "";
+}
