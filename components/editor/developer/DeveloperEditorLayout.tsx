@@ -597,10 +597,8 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
               accessToken={accessToken}
               branch={activeBranch}
               labelHints={treeLabelHints}
-              onNavigateToClass={(iri) => {
-                handleViewModeChange("tree");
-                navigateToNode(iri);
-              }}
+              // Clicking a node refocuses the graph; the view switch leaves it.
+              onNavigateToClass={navigateToNode}
             />
           </div>
         ) : viewMode === "tree" ? (

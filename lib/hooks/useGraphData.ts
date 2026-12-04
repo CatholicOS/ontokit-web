@@ -32,10 +32,10 @@ export function clearGraphLookupCache(): void {
   notFoundByScope.clear();
 }
 
-function edgeKey({ edgeType, source, target }: OntologyGraphEdge): string {
+function edgeKey({ edgeType, source, target, label }: OntologyGraphEdge): string {
   const ends = [source, target];
   if (edgeType === "equivalentClass" || edgeType === "disjointWith") ends.sort();
-  return JSON.stringify([edgeType, ...ends]);
+  return JSON.stringify([edgeType, ...ends, edgeType === "relation" ? label : undefined]);
 }
 
 function mergeGraphData(server: GraphData, details: GraphData): GraphData {

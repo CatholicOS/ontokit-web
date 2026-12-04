@@ -43,6 +43,26 @@ describe("getEntityGraph", () => {
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer fixture");
   });
 
+  it("keeps an object-property edge as a relation named by its label", async () => {
+    const other = "https://example.test/Vet";
+    fetcher.mockResolvedValueOnce(Response.json({
+      ...body,
+      nodes: [...body.nodes, { id: other, iri: other, label: "Vet", node_type: "class" }],
+      edges: [
+        { id: "labelled", source: focus, target: other, edge_type: "objectProperty", label: "treated by" },
+        { id: "bare", source: focus, target: other, edge_type: "https://example.test/props#housedIn" },
+        { id: "see", source: focus, target: other, edge_type: "seeAlso", label: "rdfs:seeAlso" },
+      ],
+    }));
+
+    const graph = await getEntityGraph("project", focus);
+    expect(graph?.edges).toEqual([
+      { id: "labelled", source: focus, target: other, edgeType: "relation", label: "treated by" },
+      { id: "bare", source: focus, target: other, edgeType: "relation", label: "housed in" },
+      { id: "see", source: focus, target: other, edgeType: "seeAlso" },
+    ]);
+  });
+
   it("tries the legacy route once when the current route returns 404", async () => {
     fetcher
       .mockResolvedValueOnce(Response.json({ detail: "Not Found" }, { status: 404 }))

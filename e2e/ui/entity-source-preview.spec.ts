@@ -63,7 +63,7 @@ test("entity preview follows selections, preserves source edits and captures lig
   await page.getByRole("button", { name: "Classes", exact: true }).click();
   await entity(page, "Person").click();
   await page.getByRole("button", { name: "Graph", exact: true }).click();
-  await expect(page.getByText("No connected entities", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No connections yet", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Tree", exact: true }).click();
   await page.getByRole("group", { name: "Editor mode", exact: true }).getByRole("button", { name: "Standard", exact: true }).click();
   await expect(entity(page, "Person")).toBeVisible();
