@@ -616,10 +616,8 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
               accessToken={accessToken}
               branch={activeBranch}
               labelHints={treeLabelHints}
-              onNavigateToClass={(iri) => {
-                handleViewModeChange("tree");
-                navigateToNode(iri);
-              }}
+              // Clicking a node refocuses the graph; the view switch leaves it.
+              onNavigateToClass={navigateToNode}
             />
           </div>
         ) : viewMode === "tree" ? (
@@ -859,7 +857,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
                 <EntitySourcePreview
                   key={sourceScopeKey}
                   iri={activeTab === "classes" ? selectedIri : activeTab === "properties" ? selectedPropertyIri : selectedIndividualIri}
-                  sourceContent={sourceMatchesScope ? sourceContent : ""}
+                  sourceContent={sourceMatchesScope ? (sourceDraft?.content ?? sourceContent) : ""}
                   filePath={sourceFilePath}
                   isReady={isSourceReady}
                   isLoading={isLoadingSource || isPreloading}

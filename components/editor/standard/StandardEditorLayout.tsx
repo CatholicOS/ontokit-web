@@ -811,10 +811,8 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
                 accessToken={accessToken}
                 branch={activeBranch}
                 labelHints={treeLabelHints}
-                onNavigateToClass={(iri) => {
-                  setShowGraph(false);
-                  navigateToNode(iri);
-                }}
+                // Clicking a node refocuses the graph; "Back to Details" leaves it.
+                onNavigateToClass={navigateToNode}
               />
             </div>
           </div>

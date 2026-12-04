@@ -1,6 +1,9 @@
 import { test, expect } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
-import { choosePreview, entity, filePath, installFixtures, projectId } from "./ow4-fixtures";
+import { selectedEntityShareButton } from "../fixtures/share";
+import { choosePreview, entity, filePath, installFixtures, ns, projectId } from "./ow4-fixtures";
+
+const evidenceDir = process.env.OW4_UI_EVIDENCE_DIR || "docs/plans/evidence/ow-12";
 
 test("entity preview follows selections, preserves source edits and captures light/dark page evidence", async ({ page, context }) => {
   const { writes, unexpected } = await installFixtures(context);
@@ -28,11 +31,11 @@ test("entity preview follows selections, preserves source edits and captures lig
   await expect(excerpts).toContainText(":alice a owl:NamedIndividual, :Person");
   await expect(excerpts).not.toContainText(":hasGuide a owl:ObjectProperty");
   await expect(entity(page, "alice")).toBeVisible();
-  await mkdir("docs/plans/evidence/ow-12", { recursive: true });
-  await page.screenshot({ path: "docs/plans/evidence/ow-12/editor-entity-source-preview-acceptance.png", fullPage: true, animations: "disabled" });
+  await mkdir(evidenceDir, { recursive: true });
+  await page.screenshot({ path: `${evidenceDir}/editor-entity-source-preview-acceptance.png`, fullPage: true, animations: "disabled" });
   await page.getByRole("group", { name: "Theme", exact: true }).getByRole("button", { name: "Dark", exact: true }).click();
   await expect(page.locator("html")).toHaveClass(/dark/);
-  await page.screenshot({ path: "docs/plans/evidence/ow-12/editor-entity-source-preview-acceptance-dark.png", fullPage: true, animations: "disabled" });
+  await page.screenshot({ path: `${evidenceDir}/editor-entity-source-preview-acceptance-dark.png`, fullPage: true, animations: "disabled" });
 
   await page.getByRole("button", { name: "Open full source", exact: true }).click();
   const editor = page.locator(".monaco-editor textarea").first();
@@ -60,10 +63,67 @@ test("entity preview follows selections, preserves source edits and captures lig
   await page.getByRole("button", { name: "Classes", exact: true }).click();
   await entity(page, "Person").click();
   await page.getByRole("button", { name: "Graph", exact: true }).click();
-  await expect(page.locator(".react-flow")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "No connections yet", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Tree", exact: true }).click();
   await page.getByRole("group", { name: "Editor mode", exact: true }).getByRole("button", { name: "Standard", exact: true }).click();
   await expect(entity(page, "Person")).toBeVisible();
   expect(writes, "Preview and unsaved source navigation must not write to the API").toEqual([]);
   expect(unexpected, "Every API read has an explicit synthetic contract").toEqual([]);
+});
+
+test("the selected entity Share control copies its permalink", async ({ page, context }) => {
+  await installFixtures(context);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto(`/projects/${projectId}/editor`);
+  await entity(page, "Person").click();
+  const share = selectedEntityShareButton(page, "Person");
+  await expect(share).toBeVisible();
+  await share.click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
+    `${new URL(page.url()).origin}/projects/${projectId}?classIri=${encodeURIComponent(ns + "Person")}`,
+  );
+});
+
+test("Graph announces a failed request and recovers on Retry", async ({ page, context }) => {
+  await installFixtures(context);
+  let releaseRequest!: () => void;
+  const pending = new Promise<void>(resolve => { releaseRequest = resolve; });
+  let graphRequests = 0;
+  const person = { id: ns + "Person", iri: ns + "Person", label: "Person", node_type: "focus" };
+  const child = { id: ns + "Visitor", iri: ns + "Visitor", label: "Visitor", node_type: "class" };
+
+  await context.route(/\/ontology\/classes\/graph(?:\?|$)/, async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const requestUrl = new URL(route.request().url());
+    expect(requestUrl.searchParams.get("class_iri")).toBe(person.iri);
+    const headers = { "Access-Control-Allow-Origin": "*" };
+    graphRequests++;
+    if (graphRequests === 1) {
+      await pending;
+      return route.fulfill({ status: 500, json: { detail: "Unavailable" }, headers });
+    }
+    return route.fulfill({ headers, json: {
+      focus_iri: person.iri,
+      focus_label: person.label,
+      nodes: [person, child],
+      edges: [{ id: "visitor", source: person.id, target: child.id, edge_type: "subClassOf" }],
+    } });
+  });
+
+  await page.goto(`/projects/${projectId}/editor`);
+  await entity(page, "Person").click();
+  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  try {
+    await expect(page.getByRole("status").filter({ hasText: "Loading graph…" })).toBeVisible();
+  } finally {
+    releaseRequest();
+  }
+  await expect(page.getByRole("alert").filter({ hasText: "Could not load the relationship graph." })).toBeVisible();
+  await expect(page.getByText("0 nodes, 0 edges", { exact: true })).toHaveCount(0);
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await retry.focus();
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Visitor", exact: true })).toBeVisible();
+  expect(graphRequests).toBe(2);
 });
