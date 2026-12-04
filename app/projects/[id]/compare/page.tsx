@@ -85,10 +85,12 @@ export default function ComparePage() {
   const filters = useMemo(() => normalizeCompareFilters(
     Object.fromEntries(FILTER_KEYS.map((key) => [key, searchParams.getAll(key)])) as CompareFilters,
   ), [searchParams]);
-  const filterKey = JSON.stringify([base, head, filters]);
+  const pairKey = JSON.stringify([id, viewer, base, head]);
+  const filterKey = JSON.stringify([pairKey, filters]);
 
   const [cursors, setCursors] = useState<{ key: string; stack: Array<string | undefined> }>({ key: filterKey, stack: [undefined] });
   const stack = cursors.key === filterKey ? cursors.stack : [undefined];
+  if (cursors.key !== filterKey) setCursors({ key: filterKey, stack: [undefined] });
   const cursor = stack.at(-1);
   const sameRefs = !!base && base === head;
   const query = base && head && !sameRefs ? { base, head, ...filters, cursor, limit: COMPARE_PAGE_SIZE } : undefined;
@@ -116,14 +118,14 @@ export default function ComparePage() {
   const actionsBlocked = !canReview || busy || needsReload || compare.isFetching || compare.isError || compare.isPlaceholderData;
   const rowRefs = useRef<Array<HTMLLIElement | null>>([]);
   const listHeading = useRef<HTMLHeadingElement>(null);
+  const listSection = useRef<HTMLElement>(null);
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const groups = useMemo(() => groupByEntity(items), [items]);
   const scope = describeFilters(filters);
   const hasFilters = FILTER_KEYS.some((key) => filters[key].length > 0);
 
-  // A new compare pair or filter set starts review state fresh.
-  const pairKey = JSON.stringify([id, viewer, base, head]);
+  // Review actions and their feedback belong to the current ref pair.
   const [statePair, setStatePair] = useState(pairKey);
   if (statePair !== pairKey) {
     setStatePair(pairKey);
@@ -179,7 +181,14 @@ export default function ComparePage() {
     setActionError(undefined);
     try {
       const result = await action();
-      await queryClient.invalidateQueries({ queryKey: [...compareKey(id, viewer), "diff"] });
+      if (filters.decision.length) {
+        if (listSection.current?.contains(document.activeElement)) {
+          listHeading.current?.focus();
+        }
+        await restartComparison();
+      } else {
+        await queryClient.invalidateQueries({ queryKey: [...compareKey(id, viewer), "diff"] });
+      }
       return result;
     } catch (error) {
       handleError(error, fallback);
@@ -293,7 +302,7 @@ export default function ComparePage() {
 
   async function restartComparison() {
     await queryClient.invalidateQueries({ queryKey: [...compareKey(id, viewer), "diff"], refetchType: "none" });
-    setCursors({ key: filterKey, stack: [undefined] });
+    setCursors((current) => current.key === filterKey ? { key: filterKey, stack: [undefined] } : current);
     if (!cursor) await compare.refetch();
   }
 
@@ -448,8 +457,9 @@ export default function ComparePage() {
                 <UndoButton label={currentUndo?.label} disabled={actionsBlocked} onUndo={() => void undo()} />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <BulkActions matching={data.total} scope={scope} disabled={actionsBlocked} onBulk={(decision) => void bulk(decision)} />
+                <BulkActions key={JSON.stringify([filterKey, snapshot])} matching={data.total} scope={scope} disabled={actionsBlocked} onBulk={(decision) => void bulk(decision)} />
                 <CreatePullRequest
+                  key={pairKey}
                   projectId={id}
                   accepted={counts?.accepted ?? 0}
                   head={data.head}
@@ -475,13 +485,13 @@ export default function ComparePage() {
               onClear={() => setSelected(new Set())}
             />}
 
-            <section aria-labelledby="compare-list-heading" aria-busy={compare.isFetching} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+            <section ref={listSection} aria-labelledby="compare-list-heading" aria-busy={compare.isFetching} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-700 sm:px-5">
                 <h2 id="compare-list-heading" ref={listHeading} tabIndex={-1} className="font-semibold text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-white">
                   Changes by entity
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400">
-                  {data.total === 0 ? "No matching changes"
+                  {compare.isPlaceholderData ? "Loading changes…" : data.total === 0 ? "No matching changes"
                     : `${(pageStart + 1).toLocaleString("en-US")}–${(pageStart + items.length).toLocaleString("en-US")} of ${countLabel(data.total, "matching change")}`}
                 </p>
                 <button
@@ -560,7 +570,7 @@ export default function ComparePage() {
                 </div>
               )}
 
-              {(stack.length > 1 || data.next_cursor) && (
+              {(!compare.isPlaceholderData && (stack.length > 1 || data.next_cursor)) && (
                 <nav aria-label="Change pages" className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-700 sm:px-5">
                   <Button
                     type="button"

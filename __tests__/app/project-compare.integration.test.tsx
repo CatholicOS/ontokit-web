@@ -232,6 +232,60 @@ describe("Compare page", () => {
     await waitFor(() => expect(count()).toContain("0 accepted"));
   });
 
+  it("requires a fresh bulk confirmation when the active filter changes", async () => {
+    const user = userEvent.setup();
+    navigation.search += "&language=es&change_type=label_added";
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "Accept matching (11)" }));
+    expect(screen.getByRole("group", { name: "Confirm bulk decision" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /French \(fr\)/ }));
+    await screen.findByRole("button", { name: "Accept matching (20)" });
+    expect(screen.queryByRole("group", { name: "Confirm bulk decision" })).toBeNull();
+    expect(count()).toContain("0 accepted");
+  });
+
+  it("returns to the first page after a decision changes the filtered result's offsets", async () => {
+    const user = userEvent.setup();
+    backend = createFixtureBackend({ items: buildLargeItems(101) });
+    navigation.search += "&decision=undecided";
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("101–101 of 101 matching changes");
+    await user.click(screen.getByRole("button", { name: /^Accept:/ }));
+    await screen.findByText("1–100 of 100 matching changes");
+    expect(screen.queryByText("No changes match these filters")).toBeNull();
+    expect(count()).toContain("1 accepted");
+  });
+
+  it("reads the same saved decision after paging, applying a filter, and mounting with a fresh cache", async () => {
+    const user = userEvent.setup();
+    backend = createFixtureBackend({ items: buildLargeItems(101) });
+    const view = renderPage();
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("101–101 of 101 matching changes");
+    const [last] = screen.getAllByRole("listitem");
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    const id = last.getAttribute("data-change-id");
+    await user.click(within(last).getByRole("button", { name: /^Accept:/ }));
+    await waitFor(() => expect(count()).toContain("1 accepted"));
+    await user.click(screen.getByRole("button", { name: "Previous" }));
+    await screen.findByText("1–100 of 101 matching changes");
+    expect(screen.getAllByRole("listitem")).toHaveLength(100);
+    await user.click(screen.getByRole("button", { name: /^Accepted/ }));
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+    expect(screen.getByRole("listitem").getAttribute("data-change-id")).toBe(id);
+    view.unmount();
+    client.clear();
+    client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    renderPage();
+    await screen.findByText("1–1 of 1 matching change");
+    expect(screen.getByRole("listitem").getAttribute("data-change-id")).toBe(id);
+    expect(screen.getByRole("button", { name: /^Accept:/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("edits a proposed value inline and shows the AI edited origin", async () => {
     const user = userEvent.setup();
     navigation.search += "&language=de";
