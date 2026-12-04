@@ -77,15 +77,25 @@ The historical URL will return 404 against the current API router. The
 reported production response and the deployed revisions were unavailable
 for independent verification in this offline review. A deployment already
 serving the current API route needs the web fix. A deployment pinned to the
-inspected API `main` needs a graph-capable API release as well as the updated
-web client to use the server graph.
+inspected API `main` still renders a graph with the updated web client: when
+both graph routes answer 404, the client builds the graph from class lookups.
+That graph shows the focus class's lineage and related classes but not its
+children, so the full view needs a graph-capable API release.
 
 The updated `lib/api/graph.ts` client requests the current route and makes
 one legacy request on 404. It validates the JSON before adapting it to the
 web model. `lib/hooks/useGraphData.ts` supplements that graph with existing
 class detail data for relationships outside the API traversal, including
-`isDefinedBy`, and retains expansion from those details. Graph request
-failure leaves the canvas in an error state with Retry.
+`isDefinedBy`, and retains expansion from those details. Any other graph
+request failure, or a class that no source knows, leaves the canvas in an
+error state with Retry.
+
+A host browser run on 2026-12-04 against the reference API checkout, with
+disposable PostgreSQL and Redis and a seeded class hierarchy, confirmed one
+`/ontology/classes/graph` request per view, a rendered lineage graph (9 nodes,
+10 edges), the empty state for an isolated class, the error state and Retry
+recovery on a forced 500, and the class-lookup graph when both routes were
+forced to 404.
 
 ## Browser verification
 
