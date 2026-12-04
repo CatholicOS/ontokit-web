@@ -37,7 +37,7 @@ import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
 
 const FILTER_KEYS = ["change_type", "language", "origin", "entity_type", "decision"] as const;
 
-interface UndoEntry { label: string; marks: DecisionMark[]; snapshot: string }
+interface UndoEntry { label: string; marks: DecisionMark[]; expected: DecisionMark[]; snapshot: string }
 
 function recoverMark(item: CompareItem): DecisionMark {
   return {
@@ -209,7 +209,7 @@ export default function ComparePage() {
     if (!result) return;
     const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decision on";
     const label = `${verb.toLowerCase()} ${changeSummary(item)}`;
-    setUndoStack((entries) => item.decision?.stale ? [] : [...entries.slice(-49), { label, marks: [previous], snapshot }]);
+    setUndoStack((entries) => item.decision?.stale ? [] : [...entries.slice(-49), { label, marks: [previous], expected: [mark], snapshot }]);
     setAnnouncement(`${verb}: ${changeSummary(item)}.`);
   }
 
@@ -220,7 +220,7 @@ export default function ComparePage() {
     if (!result) return;
     setEditing(undefined);
     const label = value === null ? `restored AI value on ${changeSummary(item)}` : `edited ${changeSummary(item)}`;
-    setUndoStack((entries) => item.decision?.stale ? [] : [...entries.slice(-49), { label, marks: [previous], snapshot }]);
+    setUndoStack((entries) => item.decision?.stale ? [] : [...entries.slice(-49), { label, marks: [previous], expected: [mark], snapshot }]);
     setAnnouncement(value === null ? `Restored the AI value: ${changeSummary(item)}.` : `Saved your edit: ${changeSummary(item)}. Accepted your replacement.`);
     rowRefs.current[items.indexOf(item)]?.focus();
   }
@@ -242,17 +242,39 @@ export default function ComparePage() {
     if (!result || !result.updated) return;
     const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decisions on";
     const label = `${verb.toLowerCase()} ${countLabel(result.updated, "change")}${scope ? ` (${scope})` : ""}`;
-    setUndoStack((entries) => result.marks.length === result.updated ? [...entries.slice(-49), { label, marks: result.marks, snapshot }] : []);
+    const expected: DecisionMark[] = result.marks.map(({ change_id }) => ({ change_id, decision: decision ?? "pending" }));
+    setUndoStack((entries) => result.marks.length === result.updated
+      ? [...entries.slice(-49), { label, marks: result.marks, expected, snapshot }]
+      : []);
     setAnnouncement(`${verb} ${countLabel(result.updated, "change")}.`);
   }
 
   async function undo() {
     const entry = currentUndo;
-    if (!entry) return;
-    const result = await run(() => backend.setDecisions(pair!, entry.marks), "Could not undo.");
-    if (!result) return;
-    setUndoStack((entries) => entries.slice(0, -1));
-    setAnnouncement(`Undid: ${entry.label}.`);
+    if (!entry || !pair) return;
+    const result = await run(async () => {
+      const stored = await backend.listDecisions(pair);
+      if (activePair.current !== pairContext) return;
+      if (stored.base_sha !== pair.base_sha || stored.head_sha !== pair.head_sha) return "moved";
+      const current = new Map(stored.items.map((mark) => [mark.change_id, mark]));
+      for (const expected of entry.expected) {
+        const mark = current.get(expected.change_id);
+        if (!mark || mark.stale || mark.orphaned || mark.decision !== expected.decision
+          || (mark.edited_value?.value ?? null) !== (expected.edited_value ?? null)
+          || mark.comment !== (expected.comment ?? null)) return "changed";
+      }
+      await backend.setDecisions(pair, entry.marks);
+      return "restored";
+    }, "Could not undo.");
+    if (result === "moved") setHeadMoved(true);
+    if (result === "changed") {
+      setUndoStack([]);
+      setActionError("Decisions changed since this action. Review the latest marks before making another decision.");
+    }
+    if (result === "restored") {
+      setUndoStack((entries) => entries.slice(0, -1));
+      setAnnouncement(`Undid: ${entry.label}.`);
+    }
   }
 
   async function revise(instruction: string) {

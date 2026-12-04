@@ -221,6 +221,24 @@ describe("Compare page", () => {
     expect(count()).toContain("1 accepted");
   });
 
+  it("keeps another reviewer's newer mark when undo is attempted", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const accept = screen.getAllByRole("button", { name: /^Accept: / })[0];
+    const changeId = accept.closest("li")!.getAttribute("data-change-id")!;
+    await user.click(accept);
+    await waitFor(() => expect(count()).toContain("1 accepted"));
+    const first = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD });
+    await backend.setDecisions(first, [{ change_id: changeId, decision: "rejected", comment: "Reviewed elsewhere" }]);
+    await user.click(screen.getByRole("button", { name: /^Undo: accepted/ }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("Decisions changed since this action"));
+    expect((await backend.listDecisions(first)).items).toMatchObject([
+      { change_id: changeId, decision: "rejected", comment: "Reviewed elsewhere" },
+    ]);
+    expect(count()).toContain("1 rejected");
+  });
+
   it("bulk-accepts every change matching the active filter after confirming, then undoes it", async () => {
     const user = userEvent.setup();
     navigation.search += "&language=es&change_type=label_added";
