@@ -63,7 +63,7 @@ test("entity preview follows selections, preserves source edits and captures lig
   await page.getByRole("button", { name: "Classes", exact: true }).click();
   await entity(page, "Person").click();
   await page.getByRole("button", { name: "Graph", exact: true }).click();
-  await expect(page.locator(".react-flow")).toBeVisible();
+  await expect(page.getByText("No connected entities", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Tree", exact: true }).click();
   await page.getByRole("group", { name: "Editor mode", exact: true }).getByRole("button", { name: "Standard", exact: true }).click();
   await expect(entity(page, "Person")).toBeVisible();
@@ -82,4 +82,48 @@ test("the selected entity Share control copies its permalink", async ({ page, co
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
     `${new URL(page.url()).origin}/projects/${projectId}?classIri=${encodeURIComponent(ns + "Person")}`,
   );
+});
+
+test("Graph announces a failed request and recovers on Retry", async ({ page, context }) => {
+  await installFixtures(context);
+  let releaseRequest!: () => void;
+  const pending = new Promise<void>(resolve => { releaseRequest = resolve; });
+  let graphRequests = 0;
+  const person = { id: ns + "Person", iri: ns + "Person", label: "Person", node_type: "focus" };
+  const child = { id: ns + "Visitor", iri: ns + "Visitor", label: "Visitor", node_type: "class" };
+
+  await context.route(/\/ontology\/classes\/graph(?:\?|$)/, async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const requestUrl = new URL(route.request().url());
+    expect(requestUrl.searchParams.get("class_iri")).toBe(person.iri);
+    const headers = { "Access-Control-Allow-Origin": "*" };
+    graphRequests++;
+    if (graphRequests === 1) {
+      await pending;
+      return route.fulfill({ status: 500, json: { detail: "Unavailable" }, headers });
+    }
+    return route.fulfill({ headers, json: {
+      focus_iri: person.iri,
+      focus_label: person.label,
+      nodes: [person, child],
+      edges: [{ id: "visitor", source: person.id, target: child.id, edge_type: "subClassOf" }],
+    } });
+  });
+
+  await page.goto(`/projects/${projectId}/editor`);
+  await entity(page, "Person").click();
+  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  try {
+    await expect(page.getByRole("status").filter({ hasText: "Loading graph…" })).toBeVisible();
+  } finally {
+    releaseRequest();
+  }
+  await expect(page.getByRole("alert").filter({ hasText: "Could not load the relationship graph." })).toBeVisible();
+  await expect(page.getByText("0 nodes, 0 edges", { exact: true })).toHaveCount(0);
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await retry.focus();
+  await expect(retry).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: "Visitor", exact: true })).toBeVisible();
+  expect(graphRequests).toBe(2);
 });

@@ -114,29 +114,26 @@ describe("OntologyGraph", () => {
 
   // --- Loading state ---
 
-  it("shows loading spinner when isLoading is true", () => {
-    mockUseGraphData.mockReturnValue({ ...defaultReturn, isLoading: true });
-    const { container } = render(<OntologyGraph {...defaultProps} />);
-    const spinner = container.querySelector(".animate-spin");
-    expect(spinner).toBeDefined();
-    expect(spinner).not.toBeNull();
-  });
-
-  // --- No relationships state ---
-
-  it("shows no-relationships message when single node and no edges", () => {
-    mockUseGraphData.mockReturnValue({
-      ...defaultReturn,
-      graphData: {
-        nodes: [{ id: "iri:Class1", label: "Class1", nodeType: "focus", deprecated: false, childCount: 0, isExpanded: false }],
-        edges: [],
-      },
-    });
+  it("announces loading and hides placeholder counts", () => {
+    mockUseGraphData.mockReturnValue({ ...defaultReturn, graphData: null, isLoading: true });
     render(<OntologyGraph {...defaultProps} />);
-    expect(
-      screen.getByText("No relationships found for this class")
-    ).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe("Loading graph…");
+    expect(screen.queryByText(/0 nodes, 0 edges/)).toBeNull();
   });
+
+  it.each([
+    { nodes: [] },
+    { nodes: [{ id: "iri:Class1", label: "Class1", nodeType: "focus" }] },
+  ])(
+    "shows an empty state for a graph without edges (case %#)",
+    ({ nodes }) => {
+      mockUseGraphData.mockReturnValue({ ...defaultReturn, graphData: { nodes, edges: [] } });
+      render(<OntologyGraph {...defaultProps} />);
+      expect(screen.getByText("No connected entities")).toBeDefined();
+      expect(screen.queryByText(/\d+ nodes, \d+ edges/)).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
 
   // --- Toolbar: node/edge counts ---
 
@@ -195,13 +192,22 @@ describe("OntologyGraph", () => {
     expect(screen.getByLabelText("Fit view")).toBeDefined();
   });
 
-  // --- Null graphData ---
-
-  it("renders without crashing when graphData is null", () => {
-    mockUseGraphData.mockReturnValue({ ...defaultReturn, graphData: null });
+  it("shows the error and offers a keyboard-focusable Retry", () => {
+    mockUseGraphData.mockReturnValue({
+      ...defaultReturn,
+      graphData: null,
+      error: "Could not load the relationship graph.",
+    });
     render(<OntologyGraph {...defaultProps} />);
-    expect(screen.getByTestId("react-flow")).toBeDefined();
-    expect(screen.getByText(/0 nodes, 0 edges/)).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toContain("Could not load the relationship graph.");
+    expect(screen.queryByText("No connected entities")).toBeNull();
+    expect(screen.queryByText(/0 nodes, 0 edges/)).toBeNull();
+
+    const retry = screen.getByRole("button", { name: "Retry" });
+    retry.focus();
+    expect(document.activeElement).toBe(retry);
+    fireEvent.click(retry);
+    expect(defaultReturn.resetGraph).toHaveBeenCalledTimes(1);
   });
 
   // --- Passes correct options to useGraphData ---

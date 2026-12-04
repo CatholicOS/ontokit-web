@@ -16,6 +16,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { ArrowDown, ArrowRight, ChevronDown, ChevronUp, Maximize2, RotateCcw } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useGraphData } from "@/lib/hooks/useGraphData";
 import { computeLayout } from "@/lib/graph/elkLayout";
@@ -139,7 +140,7 @@ export function OntologyGraph({
   onNavigateToClass,
   labelHints,
 }: OntologyGraphProps) {
-  const { graphData, isLoading, expandNode, resetGraph, resolvedCount } =
+  const { graphData, isLoading, error, expandNode, resetGraph, resolvedCount } =
     useGraphData({
       focusIri,
       projectId,
@@ -270,6 +271,23 @@ export function OntologyGraph({
     );
   }
 
+  if (error || !graphData || graphData.edges.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center bg-slate-50 p-4 text-center dark:bg-slate-900">
+        {error ? (
+          <div className="space-y-3">
+            <p role="alert" className="text-sm text-red-700 dark:text-red-300">{error}</p>
+            <Button type="button" variant="outline" size="sm" onClick={resetGraph}>Retry</Button>
+          </div>
+        ) : isLoading || !graphData ? (
+          <GraphLoading />
+        ) : (
+          <p className="text-sm text-slate-500 dark:text-slate-400">No connected entities</p>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="relative flex h-full flex-col">
       {/* Toolbar */}
@@ -299,7 +317,7 @@ export function OntologyGraph({
         </button>
         <div className="flex-1" />
         <span className="text-[10px] text-slate-400 dark:text-slate-500">
-          {graphData?.nodes.length ?? 0} nodes, {graphData?.edges.length ?? 0} edges
+          {graphData.nodes.length} nodes, {graphData.edges.length} edges
           {resolvedCount > 0 && ` (${resolvedCount} resolved)`}
         </span>
       </div>
@@ -309,14 +327,7 @@ export function OntologyGraph({
         {arrowMarker}
         {isLoading && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/60 dark:bg-slate-900/60">
-            <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary-200 border-t-primary-600" />
-          </div>
-        )}
-        {graphData && graphData.nodes.length === 1 && graphData.edges.length === 0 && !isLoading && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center">
-            <p className="rounded-lg bg-white/80 px-4 py-2 text-sm text-slate-500 shadow-xs dark:bg-slate-800/80 dark:text-slate-400">
-              No relationships found for this class
-            </p>
+            <GraphLoading />
           </div>
         )}
         <ReactFlow
@@ -354,6 +365,15 @@ export function OntologyGraph({
         </ReactFlow>
         <GraphLegend />
       </div>
+    </div>
+  );
+}
+
+function GraphLoading() {
+  return (
+    <div role="status" className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400">
+      <span aria-hidden="true" className="h-5 w-5 rounded-full border-2 border-primary-200 border-t-primary-600 motion-safe:animate-spin" />
+      Loading graph…
     </div>
   );
 }
