@@ -5,6 +5,7 @@ import type { APIRequestContext, Page } from "@playwright/test";
 import { test as base, expect, addSuggestionMembers, directProbe, recordProbe, saveExistingLabel, openTriage } from "../fixtures/suggestions";
 import { authPath, type SuggestionPersona, type SuggestionsRunConfig } from "../fixtures/run";
 import { ontologyNamespace, projectsPath, readSource, tinyOntologyPath } from "../fixtures/projects";
+import { selectedEntityShareButton } from "../fixtures/share";
 import type { Notification, NotificationType } from "../../lib/api/notifications";
 import type { SuggestionSessionSummary } from "../../lib/api/suggestions";
 
@@ -127,7 +128,7 @@ async function mergedLabel(api: APIRequestContext, page: Page, web: string, id: 
   await page.goto(`${web}/projects/${id}/editor?branch=main`);
   await page.reload();
   await selectPerson(page);
-  await expect(page.getByRole("button", {name: `Copy link to ${label}`, exact: true})).toBeVisible();
+  await expect(selectedEntityShareButton(page, label)).toBeVisible();
 }
 async function notification(page: Page, run: {web: string; api: string}, project: FixtureProject, type: NotificationType, destination: "suggestions" | "suggestions/review", resubmitted = false) {
   await page.goto(`${run.web}/projects/${project.id}`);

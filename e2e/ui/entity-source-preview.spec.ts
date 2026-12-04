@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
-import { choosePreview, entity, filePath, installFixtures, projectId } from "./ow4-fixtures";
+import { selectedEntityShareButton } from "../fixtures/share";
+import { choosePreview, entity, filePath, installFixtures, ns, projectId } from "./ow4-fixtures";
 
 test("entity preview follows selections, preserves source edits and captures light/dark page evidence", async ({ page, context }) => {
   const { writes, unexpected } = await installFixtures(context);
@@ -66,4 +67,17 @@ test("entity preview follows selections, preserves source edits and captures lig
   await expect(entity(page, "Person")).toBeVisible();
   expect(writes, "Preview and unsaved source navigation must not write to the API").toEqual([]);
   expect(unexpected, "Every API read has an explicit synthetic contract").toEqual([]);
+});
+
+test("the selected entity Share control copies its permalink", async ({ page, context }) => {
+  await installFixtures(context);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto(`/projects/${projectId}/editor`);
+  await entity(page, "Person").click();
+  const share = selectedEntityShareButton(page, "Person");
+  await expect(share).toBeVisible();
+  await share.click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
+    `${new URL(page.url()).origin}/projects/${projectId}?classIri=${encodeURIComponent(ns + "Person")}`,
+  );
 });
