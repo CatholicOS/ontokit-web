@@ -96,6 +96,33 @@ export interface EntityTreeNode {
   isGroupHeader?: boolean;
   deprecated?: boolean;
   isSearchMatch?: boolean;
+  /** Row identity when one entity shows in several places of a tree; defaults to `iri`. */
+  rowId?: string;
+  /** Review mode: what the draft changes on this row and beneath it. */
+  review?: ReviewRowInfo;
+}
+
+export type ReviewRowStatus = "added" | "removed" | "changed" | "moved" | "moved_from" | "unchanged";
+
+/** What a tree row shows in review mode. Counts come from the API and cover the whole subtree. */
+export interface ReviewRowInfo {
+  status: ReviewRowStatus;
+  /** A removed class, or the old place of a moved class; its detail loads from the base ref. */
+  ghost: boolean;
+  /** Labels of the old parents, on a moved class. */
+  movedFrom: string[];
+  /** Labels of the new parents, on the old place of a moved class. */
+  movedTo: string[];
+  /** Changes in this subtree that match the filters. */
+  matching: number;
+  /** Matching changes in this subtree with no decision yet. */
+  undecided: number;
+  selfMatching: number;
+  selfUndecided: number;
+  /** At least one matching change on this row came from an AI. */
+  ai: boolean;
+  /** Children failed to load; the row offers Retry. */
+  loadFailed?: boolean;
 }
 
 /**

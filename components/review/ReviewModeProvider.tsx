@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useAnnounce } from "@/components/ui/ScreenReaderAnnouncer";
-import type { CompareDecision, CompareItem, CompareTreeKind } from "@/lib/api/compare";
+import type { CompareBackend, CompareDecision, CompareItem, CompareTreeKind } from "@/lib/api/compare";
 import { isCompareDemoProject } from "@/lib/compare/fixtureBackend";
 import { changeSummary, countLabel, describeFilters } from "@/lib/compare/format";
 import { useCompareBackend } from "@/lib/hooks/useCompare";
@@ -55,6 +55,12 @@ export interface ReviewModeValue {
   projectId: string;
   state: ReviewUrlState & { active: true; base: string; head: string };
   session: ReviewSession;
+  /** The compare backend and cache identity, for views that load their own review data. */
+  backend: CompareBackend;
+  viewer: string | null;
+  /** The tree the reviewer is in; Previous and Next walk its order. The active tab's tree sets it. */
+  treeKind: CompareTreeKind | undefined;
+  setTreeKind: (kind: CompareTreeKind | undefined) => void;
   /** Editors, admins, and owners decide; everyone else reads. */
   canReview: boolean;
   /** Plain-language name of the active filters, or "" when none. */
@@ -129,10 +135,12 @@ export function ReviewModeProvider({
   const viewer = demo ? "demo" : sessionStatus === "loading" ? null : accessToken ? `account:${userId ?? ""}` : "anonymous";
   const canReview = demo || (!!accessToken && EDITOR_ROLES.has(userRole ?? ""));
   const active = state.active;
+  const [ownKind, setTreeKind] = useState<CompareTreeKind>();
+  const treeKind = ownKind ?? kind;
 
   const session = useReviewSession({
     projectId, backend, viewer: active ? viewer : null, base: state.base, head: state.head,
-    filters: state.filters, canReview, kind, trackRenewal: true, onAnnounce: announce,
+    filters: state.filters, canReview, kind: treeKind, trackRenewal: true, onAnnounce: announce,
   });
 
   // Quick successive changes build on each other, not on a URL the router has yet to commit.
@@ -227,6 +235,10 @@ export function ReviewModeProvider({
       projectId,
       state: { ...state, active: true, ...pair },
       session,
+      backend,
+      viewer,
+      treeKind,
+      setTreeKind,
       canReview,
       scope,
       hasFilters,
@@ -267,7 +279,7 @@ export function ReviewModeProvider({
     };
     // The pair is stable per `pairKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pairKey, projectId, state, session, canReview, scope, hasFilters, current, focusRequest, guard, patchUrl, router, move, leave, announce]);
+  }, [pairKey, projectId, state, session, backend, viewer, treeKind, canReview, scope, hasFilters, current, focusRequest, guard, patchUrl, router, move, leave, announce]);
 
   useEffect(() => {
     if (!actionsRef) return;
