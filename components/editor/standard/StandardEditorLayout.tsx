@@ -23,6 +23,8 @@ import { ResizablePanelDivider } from "@/components/editor/ResizablePanelDivider
 import { EntityTreeToolbar } from "@/components/editor/shared/EntityTreeToolbar";
 import { ChangedEntitiesProvider } from "@/components/editor/shared/ChangedEntitiesContext";
 import { RecentChangesTree } from "@/components/editor/shared/RecentChangesToggle";
+import { useReviewMode } from "@/components/review/ReviewModeProvider";
+import { useReviewDetailRef } from "@/lib/hooks/useReviewTree";
 import { TrustExplainer, mintingLockReason, type TrustGate } from "@/components/editor/TrustExplainer";
 import { useInvalidateChangedEntitiesAfterSave } from "@/lib/hooks/useChangedEntities";
 import { useTreeSearch } from "@/lib/hooks/useTreeSearch";
@@ -314,6 +316,8 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
 
   // Graph view state
   const { reviewView, onReviewViewChange } = props;
+  // A removed class, or the old place of a moved one, reads from the base ref (KTD13).
+  const classDetailBranch = useReviewDetailRef(useReviewMode(), selectedIri, activeBranch);
   const [ownShowGraph, setOwnShowGraph] = useState(false);
   const showGraph = reviewView ? reviewView === "graph" : ownShowGraph;
   const setShowGraph = useCallback((show: boolean) => {
@@ -818,7 +822,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             projectId={projectId}
             classIri={selectedIri}
             accessToken={accessToken}
-            branch={activeBranch}
+            branch={classDetailBranch}
             onNavigateToClass={(iri) => navigateToNode(iri)}
             onCopyIri={onCopyIri}
             selectedNodeFallback={selectedNodeFallback}

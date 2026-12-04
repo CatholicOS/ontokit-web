@@ -121,6 +121,8 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
   const hasChildren = node.hasChildren || node.children.length > 0;
   const moveText = review ? reviewMoveText(review) : "";
   const settled = !!review && review.undecided === 0;
+  // A row speaks for its branch when it has rows beneath it, or changes beneath it that are not loaded.
+  const isBranch = hasChildren || (!!review && review.matching > review.selfMatching);
   const noun = node.entityType === "property" ? "property" : "class";
   const openRowMenu = useCallback((event: React.MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
@@ -268,7 +270,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
       onDoubleClick={handleDoubleClick}
       onPointerEnter={isOver && isDndEnabled ? () => onDragEnterNode?.(node.iri) : undefined}
       onPointerLeave={isDndEnabled && dragState?.isDragActive ? onDragLeaveNode : undefined}
-      aria-label={review ? reviewRowLabel(node.label, review, hasChildren) : marker ? `${node.label}, ${changeLabel}` : undefined}
+      aria-label={review ? reviewRowLabel(node.label, review, isBranch) : marker ? `${node.label}, ${changeLabel}` : undefined}
       data-review-ghost={review?.ghost || undefined}
       aria-selected={isSelected}
       aria-expanded={hasChildren ? node.isExpanded : undefined}
@@ -325,7 +327,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
         <button
           type="button"
           onClick={openRowMenu}
-          aria-label={`Decide changes ${hasChildren ? "in" : "on"} ${node.label}`}
+          aria-label={`Decide changes ${isBranch ? "in" : "on"} ${node.label}`}
           aria-haspopup="menu"
           data-row-menu
           tabIndex={-1}
@@ -335,7 +337,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
         </button>
       )}
 
-      {review && <ReviewCount info={review} hasChildren={hasChildren} />}
+      {review && <ReviewCount info={review} hasChildren={isBranch} />}
 
       {marker && !review && (
         <Tooltip content={changeLabel}>
@@ -387,7 +389,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
     </div>
   );
 
-  const reviewScope = hasChildren ? "in this branch" : `on this ${noun}`;
+  const reviewScope = isBranch ? "in this branch" : `on this ${noun}`;
   const reviewCount = review?.undecided.toLocaleString("en-US");
 
   return (
@@ -395,7 +397,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
       {reviewMenu ? (
         <ContextMenu>
           <ContextMenuTrigger asChild>{rowContent}</ContextMenuTrigger>
-          <ContextMenuContent aria-label={`Decide changes ${hasChildren ? "in" : "on"} ${node.label}`}>
+          <ContextMenuContent aria-label={`Decide changes ${isBranch ? "in" : "on"} ${node.label}`}>
             <ContextMenuItem disabled={settled} onSelect={() => reviewActions!.bulk("accepted", node.iri)}>
               <Check aria-hidden="true" className="h-4 w-4" />
               {settled ? `Nothing undecided ${reviewScope}` : `Accept ${reviewCount} ${reviewScope}`}

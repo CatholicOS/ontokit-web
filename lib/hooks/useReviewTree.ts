@@ -129,7 +129,7 @@ function infoOf(node: CompareTreeNode, ai: boolean, labels: ReadonlyMap<string, 
   };
 }
 
-interface Pin { parentRowId: string | undefined; node: CompareTreeNode }
+interface Pin { parentRowId: string | undefined; node: CompareTreeNode; ai: boolean }
 
 export function useReviewTree(review: ReviewTreeSource | null, { kind, selectedIri, enabled = true, extraParents }: UseReviewTreeOptions) {
   const active = !!review && enabled;
@@ -202,14 +202,15 @@ export function useReviewTree(review: ReviewTreeSource | null, { kind, selectedI
     if (!level?.data) return [];
     const listed = [...level.data.nodes];
     const present = new Set(listed.map((node) => rowIdOf(parentRowId, node)));
-    let pinned = false;
+    const kept = new Map<CompareTreeNode, Pin>();
     for (const [rowId, pin] of held) {
       if (pin.parentRowId !== parentRowId || present.has(rowId)) continue;
       // Decided and filtered out, but still where the reviewer is looking.
-      listed.push({ ...pin.node, counts: { matching: 0, undecided: 0, self_matching: 0, self_undecided: 0 } });
-      pinned = true;
+      const node = { ...pin.node, counts: { matching: 0, undecided: 0, self_matching: 0, self_undecided: 0 } };
+      listed.push(node);
+      kept.set(node, pin);
     }
-    if (pinned) listed.sort((left, right) => left.label.localeCompare(right.label) || left.iri.localeCompare(right.iri));
+    if (kept.size) listed.sort((left, right) => left.label.localeCompare(right.label) || left.iri.localeCompare(right.iri));
     return listed.map((node): EntityTreeNode => {
       const rowId = rowIdOf(parentRowId, node);
       const open = expanded.has(rowId) && !trail.has(node.iri);
@@ -223,7 +224,7 @@ export function useReviewTree(review: ReviewTreeSource | null, { kind, selectedI
         isExpanded: open,
         isLoading: open && !!below?.isPending,
         children: open ? build(node.iri, rowId, new Set([...trail, node.iri]), held) : [],
-        review: infoOf(node, isAi(parent, node), labels, open && !!below?.isError),
+        review: infoOf(node, kept.get(node)?.ai ?? isAi(parent, node), labels, open && !!below?.isError),
       };
     });
   }
@@ -250,11 +251,11 @@ export function useReviewTree(review: ReviewTreeSource | null, { kind, selectedI
     const parentRowId = parentRow(rowId);
     const level = levels.get(parentRowId === undefined ? ROOT : rowIri(parentRowId));
     const node = level?.data?.nodes.find((candidate) => rowIdOf(parentRowId, candidate) === rowId);
-    if (node) path.set(rowId, { parentRowId, node });
+    if (node) path.set(rowId, { parentRowId, node, ai: isAi(parentRowId === undefined ? ROOT : rowIri(parentRowId), node) });
   }
   if (pins.key !== pinKey) {
     setPins({ key: pinKey, rows: path });
-  } else if ([...path].some(([rowId, pin]) => pins.rows.get(rowId)?.node !== pin.node)) {
+  } else if ([...path].some(([rowId, pin]) => pins.rows.get(rowId)?.node !== pin.node || pins.rows.get(rowId)?.ai !== pin.ai)) {
     setPins({ key: pinKey, rows: new Map([...pins.rows, ...path]) });
   }
 

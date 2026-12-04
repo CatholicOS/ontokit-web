@@ -27,6 +27,8 @@ import { IndividualDetailPanel } from "@/components/editor/IndividualDetailPanel
 import { EntityTreeToolbar } from "@/components/editor/shared/EntityTreeToolbar";
 import { ChangedEntitiesProvider } from "@/components/editor/shared/ChangedEntitiesContext";
 import { RecentChangesTree } from "@/components/editor/shared/RecentChangesToggle";
+import { useReviewMode } from "@/components/review/ReviewModeProvider";
+import { useReviewDetailRef } from "@/lib/hooks/useReviewTree";
 import { TrustExplainer, mintingLockReason, type TrustGate } from "@/components/editor/TrustExplainer";
 import { DraggableTreeWrapper } from "@/components/editor/shared/DraggableTreeWrapper";
 import { useInvalidateChangedEntitiesAfterSave } from "@/lib/hooks/useChangedEntities";
@@ -347,6 +349,8 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
   }, [undoAction, toast, handleUndo, clearUndo]);
 
   const { reviewView, onReviewViewChange } = props;
+  // A removed class, or the old place of a moved one, reads from the base ref (KTD13).
+  const classDetailBranch = useReviewDetailRef(useReviewMode(), selectedIri, activeBranch);
   const [ownViewMode, setOwnViewMode] = useState<DeveloperView>("tree");
   const viewMode: DeveloperView = reviewView ?? ownViewMode;
   const setViewMode = useCallback((mode: DeveloperView) => {
@@ -769,7 +773,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
                   projectId={projectId}
                   classIri={selectedIri}
                   accessToken={accessToken}
-                  branch={activeBranch}
+                  branch={classDetailBranch}
                   onNavigateToClass={(iri) => navigateToNode(iri)}
                   onNavigateToSource={handleNavigateToSource}
                   onCopyIri={onCopyIri}
