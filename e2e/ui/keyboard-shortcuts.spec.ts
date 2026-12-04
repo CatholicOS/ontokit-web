@@ -18,7 +18,7 @@ test("authorized editor keeps one keyboard-accessible help opener across breakpo
     await expect(dialog).toBeVisible();
     const addEntity = dialog.getByText(/^Add new entity\s*While typing$/);
     await expect(addEntity).toBeVisible();
-    await expect(addEntity.locator("..").getByText("Ctrl+N", { exact: true })).toBeVisible();
+    await expect(addEntity.locator("..").getByText(/^(Ctrl|Cmd)\+N$/)).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(opener).toBeFocused();
