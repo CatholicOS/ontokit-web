@@ -557,8 +557,9 @@ describe("Compare page", () => {
     await loaded();
     const row = screen.getByRole("listitem", { name: /Parent added, rdfs:subClassOf on Rent escalation clause/ });
     expect(within(row).getByText("Needs review")).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: /Create pull request from accepted \(3\)/ }));
-    await user.click(screen.getByRole("button", { name: "Create with 3 changes" }));
+    // The API leaves a stale acceptance out of the accepted count, so the button already says 2.
+    await user.click(screen.getByRole("button", { name: /Create pull request from accepted \(2\)/ }));
+    await user.click(screen.getByRole("button", { name: "Create with 2 changes" }));
     expect(await screen.findByRole("link", { name: "Open pull request #41" })).toBeTruthy();
     expect(screen.getByText(/holds 2 accepted changes/)).toBeTruthy();
     expect(screen.getByText("1 acceptance stayed out and needs renewal.")).toBeTruthy();

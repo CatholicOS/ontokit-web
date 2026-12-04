@@ -150,8 +150,10 @@ describe("Editor page in review mode", () => {
     await screen.findByRole("region", { name: "Review" });
     await waitFor(() => expect(replaced().some((href) => new URLSearchParams(href.split("?")[1]).get("branch") === COMPARE_DEMO_HEAD)).toBe(true));
     expect(window.sessionStorage.getItem("ontokit:review:prior-branch:route-project")).toBe(COMPARE_DEMO_BASE);
-    // The branch selector follows the editor to the draft.
-    await waitFor(() => expect(JSON.stringify(preferences)).toContain(encodeURIComponent(COMPARE_DEMO_HEAD)));
+    // The branch selector follows the editor to the draft, and the member's saved branch stays as it was.
+    await screen.findByRole("button", { name: new RegExp(COMPARE_DEMO_HEAD.replace(/[/-]/g, "\\$&")) });
+    expect(JSON.stringify(preferences)).not.toContain(encodeURIComponent(COMPARE_DEMO_HEAD));
+    expect(window.sessionStorage.getItem("ontokit:branch:route-project")).not.toBe(COMPARE_DEMO_HEAD);
   });
 
   it("lets a read-only member stay and read, with no decision controls", async () => {
