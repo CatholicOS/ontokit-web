@@ -628,7 +628,7 @@ export function useReviewSession({
       setError(getApiErrorMessage(failure, "Could not find the next change."));
       return undefined;
     }
-  }, [backend, base, head, filters, kind]);
+  }, [backend, base, head, filters, kind, setError]);
 
   async function createPullRequest(title?: string) {
     setPullRequestError(undefined);
