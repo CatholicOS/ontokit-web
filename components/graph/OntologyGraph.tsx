@@ -12,6 +12,7 @@ import {
   type ColorMode,
   type NodeProps,
   type ReactFlowInstance,
+  type Position,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { ArrowDown, ArrowRight, LocateFixed, RotateCcw } from "lucide-react";
@@ -71,6 +72,9 @@ const EDGE_ORDER: GraphEdgeType[] = ["subClassOf", "seeAlso", "relation", "equiv
 const BAND_ID = "__focus-band";
 const NODE_CHANGE_ORDER: GraphChange[] = ["added", "removed", "changed", "moved"];
 const EDGE_CHANGE_ORDER = ["added", "removed"] as const;
+// The enum's values, spelled out so the type import stays type-only.
+const HANDLE_BOTTOM = "bottom" as Position;
+const HANDLE_TOP = "top" as Position;
 const NO_STATUSES = new Map<string, GraphNodeReview>();
 
 /** Always-visible key: only the relationships and node kinds on the canvas right now. */
@@ -346,6 +350,13 @@ function GraphPanel({
         width: rect.width,
         height: rect.height,
         style: { width: rect.width, height: rect.height },
+        // The layout fixes each card's size, so the handles are stated, not measured. React Flow
+        // drops measured handles whenever a node object is replaced and draws no edge to a node
+        // without them; two quick rebuilds (changes, then sibling marks) could leave it that way.
+        handles: [
+          { type: "target", position: HANDLE_BOTTOM, x: rect.width / 2, y: rect.height, width: 1, height: 1 },
+          { type: "source", position: HANDLE_TOP, x: rect.width / 2, y: 0, width: 1, height: 1 },
+        ],
         zIndex: 1,
         data: {
           label: n.label,

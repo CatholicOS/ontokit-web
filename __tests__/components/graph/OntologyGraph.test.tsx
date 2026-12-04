@@ -7,7 +7,8 @@ const mockUseGraphData = vi.fn();
 
 vi.mock("@xyflow/react", () => ({
   ReactFlow: ({ children, nodes }: { children?: React.ReactNode; nodes?: { type?: string }[] }) => (
-    <div data-testid="react-flow" data-node-count={nodes?.length} data-ontology-count={nodes?.filter(n => n.type === "ontology").length}>
+    <div data-testid="react-flow" data-node-count={nodes?.length} data-ontology-count={nodes?.filter(n => n.type === "ontology").length}
+      data-stated-handles={nodes?.filter(n => n.type === "ontology" && (n as { handles?: { type: string }[] }).handles?.map(h => h.type).join() === "target,source").length}>
       {children}
     </div>
   ),
@@ -81,6 +82,13 @@ describe("OntologyGraph", () => {
   });
 
   // --- Basic rendering ---
+
+  it("states every class card's handles, so an edge never waits on a measurement that a rebuild discarded", () => {
+    render(<OntologyGraph {...defaultProps} />);
+    const flow = screen.getByTestId("react-flow");
+    expect(Number(flow.getAttribute("data-ontology-count"))).toBeGreaterThan(0);
+    expect(flow.getAttribute("data-stated-handles")).toBe(flow.getAttribute("data-ontology-count"));
+  });
 
   it("renders ReactFlow component", () => {
     render(<OntologyGraph {...defaultProps} />);
