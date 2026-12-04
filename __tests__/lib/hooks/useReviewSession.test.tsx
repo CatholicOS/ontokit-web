@@ -96,6 +96,26 @@ describe("useReviewSession", () => {
     expect((await fixture.compare({ ...refs, decision: ["accepted"] })).total).toBe(1);
   });
 
+  it("previews again when a previously empty closure can grow on the new head", async () => {
+    const result = await ready(session());
+    const all = await items();
+    const declaration = pick(all, "Rent escalation clause", "entity_added");
+    const dependents = all.filter((item) => item.depends_on === declaration.change_id);
+    // The initial preview finds the dependents already rejected.
+    const snapshot = (await fixture.compare(refs));
+    await fixture.setDecisions(snapshot, dependents.map(({ change_id }) => ({ change_id, decision: "rejected" })));
+    const write = vi.spyOn(backend, "setDecisions").mockImplementationOnce(async (pair, marks) => {
+      const changed = fixture.editHead(dependents.find(({ change_type }) => change_type === "definition_added")!.change_id, "Head changed the definition.");
+      expect(changed.decision).toBeNull();
+      return fixture.setDecisions(pair, marks);
+    });
+    await act(async () => { expect(await result.current.decide(declaration, "rejected")).toEqual({ status: "confirm" }); });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(result.current.confirmation).toMatchObject({ kind: "single", preview: { closure: expect.arrayContaining([expect.objectContaining({ current_decision: null })]) } });
+    const latest = await fixture.compare({ ...refs, entity: [declaration.entity.iri] });
+    expect(latest.items.find(({ change_id }) => change_id === declaration.change_id)?.decision).toBeNull();
+  });
+
   it("surfaces an error when the retry also meets moved refs", async () => {
     const result = await ready(session());
     const label = pick(await items(), "Tenant", "label_added", "es");

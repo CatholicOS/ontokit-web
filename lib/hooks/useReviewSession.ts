@@ -53,6 +53,7 @@ export interface ReviewConfirmation {
   /** Single: the change the reviewer acted on. */
   item?: CompareItem;
   mark?: DecisionMark;
+  onSaved?: () => void;
   /** Why the reviewer must confirm again after already confirming once. */
   again?: "refs_moved" | "count_changed" | "closure_changed";
   undoable: boolean;
@@ -272,16 +273,24 @@ export function useReviewSession({
     return { status: "saved", updated: result.updated, closureApplied: result.closure_applied ?? 0 };
   }
 
-  async function writeSingle(current: ComparePair, item: CompareItem, mark: DecisionMark, previous: DecisionMark, confirmed?: ReviewConfirmation): Promise<ReviewOutcome> {
+  async function writeSingle(
+    current: ComparePair, item: CompareItem, mark: DecisionMark, previous: DecisionMark,
+    confirmed?: ReviewConfirmation, onSaved?: () => void,
+  ): Promise<ReviewOutcome> {
     let target = current;
     const request = { decision: mark.decision, change_ids: [mark.change_id] };
-    if (!confirmed && mayHaveClosure(item, mark.decision)) {
+    const mayExpand = mayHaveClosure(item, mark.decision);
+    const ask = (preview: DecisionPreview, again?: ReviewConfirmation["again"]): ReviewOutcome => {
+      setConfirmation({
+        kind: "single", decision: mark.decision, preview, item, mark,
+        overwrite: false, undoable: false, again, onSaved: confirmed?.onSaved ?? onSaved,
+      });
+      return { status: "confirm" };
+    };
+    if (!confirmed && mayExpand) {
       const previewed = await previewAt(target, request);
       target = previewed.pair;
-      if (hasClosure(previewed.preview)) {
-        setConfirmation({ kind: "single", decision: mark.decision, preview: previewed.preview, item, mark, overwrite: false, undoable: false });
-        return { status: "confirm" };
-      }
+      if (hasClosure(previewed.preview)) return ask(previewed.preview);
     }
     const closure = confirmed !== undefined;
     const options = confirmed?.preview.reverses_rejections.length ? { reverse_rejections: true } : undefined;
@@ -294,13 +303,16 @@ export function useReviewSession({
         // A closure write never retries: preview against what is there now and ask again.
         const moved = isHeadMovedError(failure);
         const previewed = await previewAt(moved ? adopt(failure, target) : target, request);
-        setConfirmation({ ...confirmed, preview: previewed.preview, again: moved ? "refs_moved" : "closure_changed" });
-        return { status: "confirm" };
+        return ask(previewed.preview, moved ? "refs_moved" : "closure_changed");
       }
       if (!isHeadMovedError(failure)) throw failure;
-      // The change's identity hashes its content, so this write cannot reach anything new: retry once.
       target = adopt(failure, target);
       try {
+        // A declaration or move can pick up linked changes even if its own ID stays the same.
+        if (mayExpand) {
+          const preview = await backend.previewDecisions(target, request);
+          if (hasClosure(preview)) return ask(preview, "refs_moved");
+        }
         result = await backend.setDecisions(target, [mark], options);
       } catch (second) {
         if (isHeadMovedError(second)) {
@@ -338,10 +350,10 @@ export function useReviewSession({
   }
 
   /** Accept a literal change with the reviewer's own wording; `null` restores the proposed value. */
-  async function saveEdit(item: CompareItem, value: string | null): Promise<ReviewOutcome> {
+  async function saveEdit(item: CompareItem, value: string | null, onSaved?: () => void): Promise<ReviewOutcome> {
     const previous = recoverMark(item);
     const mark: DecisionMark = { ...previous, decision: "accepted", edited_value: value };
-    const outcome = await run((current) => writeSingle(current, item, mark, previous), "Could not save the edit.");
+    const outcome = await run((current) => writeSingle(current, item, mark, previous, undefined, onSaved), "Could not save the edit.");
     if (outcome?.status === "saved") {
       announce(value === null ? `Restored the AI value: ${changeSummary(item)}.` : `Saved your edit: ${changeSummary(item)}. Accepted your replacement.`);
     }
@@ -460,6 +472,7 @@ export function useReviewSession({
     if (outcome?.status === "saved" && pending.kind === "single") {
       const linked = outcome.closureApplied ? ` with ${countLabel(outcome.closureApplied, "linked change")}` : "";
       announce(`${VERBS[pending.decision].replace(" decisions on", " decision on")}: ${changeSummary(pending.item!)}${linked}.`);
+      pending.onSaved?.();
     }
     return outcome ?? { status: "blocked" };
   }
