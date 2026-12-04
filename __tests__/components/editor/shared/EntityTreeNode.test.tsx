@@ -581,13 +581,14 @@ describe("EntityTreeNodeRow in review", () => {
 
   beforeEach(() => vi.clearAllMocks());
 
-  it.each([
+  const statuses: Array<[ReviewRowInfo["status"], Partial<ReviewRowInfo>, string, string]> = [
     ["added", {}, "Added", "Lease, added, 4 changes undecided"],
     ["changed", { ai: true }, "Changed", "Lease, changed, AI proposal, 4 changes undecided"],
     ["moved", { movedFrom: ["Industrial Design"] }, "Moved here", "Lease, moved from Industrial Design, 4 changes undecided"],
     ["moved_from", { ghost: true, movedTo: ["Patent Law"] }, "Moved away", "Lease, no longer here, moved to Patent Law, 4 changes undecided"],
     ["removed", { ghost: true }, "Removed", "Lease, removed in this draft, 4 changes undecided"],
-  ] as const)("names a %s row by its mark and count, in words", (status, extra, mark, name) => {
+  ];
+  it.each(statuses)("names a %s row by its mark and count, in words", (status, extra, mark, name) => {
     show(makeNode({ label: "Lease", review: info({ status, ...extra }) }));
     expect(screen.getByRole("treeitem").getAttribute("aria-label")).toBe(name);
     // The mark is a labelled shape of its own, never colour alone.

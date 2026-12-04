@@ -255,7 +255,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
       id={treeItemId(rowId)}
       className={cn(
         "tree-item group",
-        review?.ghost && "bg-[repeating-linear-gradient(135deg,var(--color-slate-200)_0_1px,transparent_1px_6px)] dark:bg-[repeating-linear-gradient(135deg,var(--color-slate-600)_0_1px,transparent_1px_6px)]",
+        review?.ghost && "bg-[repeating-linear-gradient(135deg,var(--color-slate-200)_0_1px,transparent_1px_6px)] dark:bg-[repeating-linear-gradient(135deg,var(--color-slate-700)_0_1px,transparent_1px_6px)]",
         isSelected && "selected",
         isRoot && "tree-item-root",
         isFocused && "tree-item-focused",
