@@ -527,7 +527,7 @@ export default function ComparePage() {
                     return (
                       <section key={`${group.iri}-${group.items[0].change_id}`} aria-labelledby={`entity-${group.items[0].change_id}`} className="border-b border-slate-200 last:border-0 dark:border-slate-700">
                         <div className="flex flex-wrap items-baseline gap-x-2 bg-slate-50 px-4 py-2 dark:bg-slate-800/60 sm:px-5">
-                          <h3 id={`entity-${group.items[0].change_id}`} className="font-semibold text-slate-900 dark:text-white">{entity.label ?? shortIri(entity.iri)}</h3>
+                          <h3 id={`entity-${group.items[0].change_id}`} className="min-w-0 wrap-anywhere font-semibold text-slate-900 dark:text-white"><bdi dir="auto">{entity.label || shortIri(entity.iri)}</bdi></h3>
                           <span className="text-xs capitalize text-slate-600 dark:text-slate-400">{entity.type}</span>
                           <span className="min-w-0 truncate font-mono text-xs text-slate-500 dark:text-slate-400" title={entity.iri}>{entity.iri}</span>
                           <span className="ml-auto text-xs text-slate-600 dark:text-slate-400">{countLabel(group.items.length, "change")}</span>

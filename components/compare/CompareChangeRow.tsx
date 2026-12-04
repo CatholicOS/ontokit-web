@@ -28,13 +28,15 @@ const ORIGIN_DESCRIPTIONS = {
 function Value({ term, tone, label }: { term: CompareValue; tone: "before" | "after"; label: string }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
-  const { value } = term;
+  const { value, language, datatype } = term;
   const iri = term.kind === "iri";
-  const long = !iri && value.length > LONG_VALUE_LENGTH;
-  const shown = long && !expanded ? `${value.slice(0, LONG_VALUE_LENGTH).trimEnd()}…` : value;
-  const content = iri ? (
-    <span title={value} className="font-mono text-[13px]">{shortIri(value)}</span>
-  ) : shown;
+  const shortValue = iri ? shortIri(value) : value;
+  const abbreviated = !iri && value.length > LONG_VALUE_LENGTH;
+  const canExpand = abbreviated || shortValue !== value;
+  const preview = abbreviated ? `${Array.from(value).slice(0, LONG_VALUE_LENGTH).join("").trimEnd()}…` : shortValue;
+  const disclosureLabel = iri
+    ? (expanded ? "Show short IRI" : "Show full IRI")
+    : (expanded ? "Show less" : `Show full value (${value.length.toLocaleString("en-US")} characters)`);
   return (
     <span className="min-w-0">
       <span
@@ -45,9 +47,12 @@ function Value({ term, tone, label }: { term: CompareValue; tone: "before" | "af
         )}
       >
         <span className="sr-only">{label}: </span>
-        {content}
+        <bdi dir={iri ? "ltr" : "auto"} lang={language ?? undefined} className={iri ? "font-mono text-[13px]" : undefined}>
+          {expanded ? value : preview}
+        </bdi>
+        {datatype && <span className="ml-1 text-xs text-slate-600 dark:text-slate-400">Datatype <bdi dir="ltr">{datatype}</bdi></span>}
       </span>
-      {long && (
+      {canExpand && (
         <button
           type="button"
           aria-expanded={expanded}
@@ -55,7 +60,7 @@ function Value({ term, tone, label }: { term: CompareValue; tone: "before" | "af
           onClick={() => setExpanded(!expanded)}
           className="ml-1 rounded-sm text-xs font-medium text-primary-700 underline underline-offset-2 hover:text-primary-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-primary-300"
         >
-          {expanded ? "Show less" : `Show full value (${value.length.toLocaleString("en-US")} characters)`}
+          {disclosureLabel}
         </button>
       )}
     </span>
@@ -185,6 +190,8 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
               </label>
               <textarea
                 id={editId}
+                dir="auto"
+                lang={item.after?.language ?? undefined}
                 autoFocus
                 value={draft}
                 maxLength={MAX_EDITED_VALUE_LENGTH}
@@ -197,7 +204,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
                 }}
                 className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100"
               />
-              <p className="text-xs text-slate-600 dark:text-slate-400">Original proposal: {item.after?.value}</p>
+              <p className="wrap-anywhere text-xs text-slate-600 dark:text-slate-400">Original proposal: <bdi dir="auto">{item.after?.value}</bdi></p>
               <div className="flex flex-wrap gap-2">
                 <Button type="submit" size="sm" disabled={isBusy}>Save and accept</Button>
                 <Button type="button" size="sm" variant="outline" onClick={onCancelEdit}>Cancel</Button>
@@ -219,8 +226,8 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
               )}
               {edited !== null && item.after && (
                 <>
-                  <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">AI value</span>
-                  <Value term={item.after} tone="before" label="AI value" />
+                  <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Original value</span>
+                  <Value term={item.after} tone="before" label="Original value" />
                 </>
               )}
             </div>

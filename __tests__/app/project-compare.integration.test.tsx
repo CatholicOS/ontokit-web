@@ -382,6 +382,35 @@ describe("Compare page", () => {
     expect(count()).toContain("0 accepted");
   });
 
+  it("isolates and reveals a long Arabic literal with its RDF language", async () => {
+    const user = userEvent.setup();
+    const [label] = buildDemoItems();
+    const value = "هذا نص عربي طويل. ".repeat(12) + "النهاية report 2026";
+    backend = createFixtureBackend({
+      items: [{ ...label, language: "ar", after: { kind: "literal", value, language: "ar", datatype: null } }],
+    });
+    renderPage();
+    const disclosure = await screen.findByRole("button", { name: /Show full value/ });
+    expect(screen.queryByText(/النهاية report/)).toBeNull();
+    await user.click(disclosure);
+    const literal = screen.getByText(/النهاية report/);
+    expect(literal.closest("bdi")).toHaveProperty("dir", "auto");
+    expect(literal.closest("bdi")).toHaveProperty("lang", "ar");
+    expect(screen.getByRole("button", { name: "Show less" }).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("makes a full RDF IRI available to keyboard users without relying on a tooltip", async () => {
+    const user = userEvent.setup();
+    const edge = buildDemoItems().find((item) => item.change_type === "edge_added")!;
+    backend = createFixtureBackend({ items: [edge] });
+    renderPage();
+    const disclosure = await screen.findByRole("button", { name: "Show full IRI" });
+    disclosure.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByText(edge.after!.value)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show short IRI" })).toBe(document.activeElement);
+  });
+
   it("warns when the draft head moved and reloads on request", async () => {
     const user = userEvent.setup();
     renderPage();
