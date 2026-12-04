@@ -51,6 +51,18 @@ export interface DemoEditor {
   /** The class detail read, or null when the class does not exist on that side. */
   classDetail(iri: string, side: DemoSide): Record<string, unknown> | null;
   label(iri: string): string;
+  /** Every ancestor of a class on one side, nearest first. */
+  ancestors(iri: string, side: DemoSide): Array<{ iri: string; label: string; child_count: number }>;
+  /** The graph route's answer around a class: its lineage, its children, and its links. Null when the class is not on that side. */
+  graph(iri: string, side: DemoSide): DemoGraph | null;
+}
+
+export interface DemoGraph {
+  focus_iri: string;
+  focus_label: string;
+  nodes: Array<{ id: string; iri: string; label: string; node_type: "focus" | "root" | "class"; child_count: number }>;
+  /** A subclass edge runs from parent to child, as the API sends it. */
+  edges: Array<{ id: string; source: string; target: string; edge_type: string; label: string | null }>;
 }
 
 export function createDemoEditor(nodes = buildDemoHierarchy(), items = buildDemoItems()): DemoEditor {
@@ -62,9 +74,57 @@ export function createDemoEditor(nodes = buildDemoHierarchy(), items = buildDemo
   });
   const label = (iri: string) => byIri.get(iri)?.label ?? local(iri);
 
+  const ancestorsOf = (iri: string, side: DemoSide) => {
+    const found: string[] = [];
+    const walk = (current: string) => {
+      for (const parent of byIri.get(current)?.[side] ?? []) {
+        if (found.includes(parent)) continue;
+        found.push(parent);
+        walk(parent);
+      }
+    };
+    walk(iri);
+    return found;
+  };
+  /** Class-to-class links one side holds: the fixture's link changes, each on the side that has it. */
+  const linksOf = (iri: string, side: DemoSide) => items.flatMap((item) => {
+    const term = side === "head" ? item.after : item.before;
+    if (item.entity.iri !== iri || !/^edge_/.test(item.change_type) || !term || !byIri.has(term.value)) return [];
+    return [{ target: term.value, seeAlso: item.property === PROPERTY.seeAlso }];
+  });
+
   return {
     nodes,
     label,
+    ancestors: (iri, side) => ancestorsOf(iri, side).map((ancestor) => (
+      { iri: ancestor, label: label(ancestor), child_count: childrenOf(ancestor, side).length })),
+    graph(iri, side) {
+      const focus = byIri.get(iri);
+      if (!focus || focus.kind !== "class" || !parentsOf(focus, side)) return null;
+      const links = linksOf(iri, side);
+      const ids = new Set([iri, ...ancestorsOf(iri, side), ...childrenOf(iri, side).map((child) => child.iri), ...links.map(({ target }) => target)]);
+      const edges: DemoGraph["edges"] = [];
+      for (const id of ids) {
+        for (const parent of byIri.get(id)?.[side] ?? []) {
+          if (ids.has(parent) && (id === iri || !links.some(({ target }) => target === id))) {
+            edges.push({ id: `subClassOf:${parent}:${id}`, source: parent, target: id, edge_type: "subClassOf", label: null });
+          }
+        }
+      }
+      for (const { target, seeAlso } of links) {
+        edges.push({ id: `${seeAlso ? "seeAlso" : "related"}:${iri}:${target}`, source: iri, target, edge_type: seeAlso ? "seeAlso" : PROPERTY.related, label: seeAlso ? null : "related" });
+      }
+      return {
+        focus_iri: iri,
+        focus_label: focus.label,
+        nodes: [...ids].map((id) => ({
+          id, iri: id, label: label(id),
+          node_type: id === iri ? "focus" : (byIri.get(id)?.[side]?.length ?? 0) === 0 ? "root" : "class",
+          child_count: childrenOf(id, side).length,
+        })),
+        edges,
+      };
+    },
     children: (parent, side) => childrenOf(parent, side)
       .map((node) => ({ iri: node.iri, label: node.label, child_count: childrenOf(node.iri, side).length }))
       .sort((left, right) => left.label.localeCompare(right.label)),

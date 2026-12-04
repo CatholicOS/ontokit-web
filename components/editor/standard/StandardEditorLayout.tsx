@@ -788,12 +788,13 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             {MOBILE_BACK_LABEL[activeTab] ?? "Back"}
           </button>
         </div>
-        <div className="max-md:min-h-0 max-md:flex-1 md:h-full">
-        {showGraph ? (
+        {/* In review the graph and the class it selects share the pane, so a clicked class shows its changes. */}
+        <div className={cn("max-md:min-h-0 max-md:flex-1 md:h-full", showGraph && reviewView && "md:flex md:flex-col lg:flex-row")}>
+        {showGraph && (
           // Phones drop the fixed-height chain, but React Flow needs a definite
           // height: fill the viewport below the sticky header (4rem) and the
           // sticky Back bar (~3.25rem).
-          <div data-testid="graph-pane" className="flex h-full flex-col max-md:h-[calc(100dvh-7.25rem)] max-md:min-h-80">
+          <div data-testid="graph-pane" className={cn("flex h-full flex-col max-md:min-h-80", reviewView ? "min-w-0 max-lg:h-3/5 max-md:h-[60dvh] lg:flex-1" : "max-md:h-[calc(100dvh-7.25rem)]")}>
             <div className="flex items-center gap-2 border-b border-slate-200 px-3 py-1.5 dark:border-slate-700">
               <button
                 onClick={() => setShowGraph(false)}
@@ -816,7 +817,13 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
               />
             </div>
           </div>
-        ) : activeTab === "classes" ? (
+        )}
+        {(!showGraph || reviewView) && (
+        <div
+          data-testid={showGraph ? "review-graph-detail" : undefined}
+          className={showGraph ? "min-h-0 overflow-y-auto border-slate-200 max-lg:border-t md:max-lg:h-2/5 lg:h-full lg:w-[27rem] lg:shrink-0 lg:border-l dark:border-slate-700" : "contents"}
+        >
+        {activeTab === "classes" ? (
           <ClassDetailPanel
             // Remount on selection change so internal edit-state and refs reset
             // cleanly — prevents the previous class's edit fields from bleeding
@@ -914,6 +921,8 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             accessToken={accessToken}
             labelHints={treeLabelHintsRecord}
           />
+        )}
+        </div>
         )}
         </div>
       </div>

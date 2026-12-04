@@ -59,7 +59,7 @@ async function stubEditor(page: Page, baseURL: string | undefined) {
     if (pathname.startsWith(`${prefix}/compare`)) compareCalls.push(pathname);
     if (route.request().method() === "GET" && Object.hasOwn(reads, pathname)) return route.fulfill({ json: reads[pathname] });
     const entity = /\/ontology\/classes\/([^/]+)$/.exec(pathname);
-    if (route.request().method() === "GET" && entity) {
+    if (route.request().method() === "GET" && entity && entity[1] !== "graph") {
       const iri = decodeURIComponent(entity[1]);
       const branch = new URL(route.request().url()).searchParams.get("branch");
       detailReads.push({ iri, branch });
@@ -72,6 +72,16 @@ async function stubEditor(page: Page, baseURL: string | undefined) {
       if (entityRead[2] === "references") return route.fulfill({ json: { target_iri: iri, total: 0, groups: [] } });
       if (entityRead[2] === "similar") return route.fulfill({ json: [] });
       return route.fulfill({ json: { entity_iri: iri, events: [], total: 0 } });
+    }
+    if (route.request().method() === "GET" && pathname === `${prefix}/ontology/classes/graph`) {
+      const url = new URL(route.request().url());
+      const graph = demo.graph(url.searchParams.get("class_iri") ?? "", side(route.request().url()));
+      return graph ? route.fulfill({ json: graph }) : route.fulfill({ status: 404, json: { detail: "Class not found on this branch." } });
+    }
+    const ancestors = /\/ontology\/tree\/([^/]+)\/ancestors$/.exec(pathname);
+    if (route.request().method() === "GET" && ancestors) {
+      const nodes = demo.ancestors(decodeURIComponent(ancestors[1]), side(route.request().url()));
+      return route.fulfill({ json: { nodes: nodes.map((node) => ({ ...node, deprecated: false })), total_classes: classCount } });
     }
     const children = /\/ontology\/tree\/([^/]+)\/children$/.exec(pathname);
     if (route.request().method() === "GET" && children) {
@@ -308,4 +318,68 @@ test("reviews in the detail pane: changes sit in the entity's own sections", asy
   await expect(change(/^Entity removed/)).toContainText("This draft removes the class");
   await expect(page.getByText("A charge for rent paid after its due date.")).toBeVisible();
   await shot("removed-class");
+});
+
+test("reviews in the graph: ghosts, added and removed links, and the detail pane", async ({ page, baseURL }, testInfo) => {
+  const phone = testInfo.project.name === "phone";
+  await stubEditor(page, baseURL);
+  const scheme = process.env.REVIEW_COLOR_SCHEME === "dark" ? "dark" : "light";
+  await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+  const shot = (name: string) => screenshot(page, `graph-${name}-${testInfo.project.name}-${scheme}`);
+  await page.goto(reviewUrl({ view: "graph" }));
+  await page.addStyleTag({ content: "nextjs-portal { display: none; }" });
+  const bar = page.getByRole("region", { name: "Review" });
+  await expect(bar.getByTestId("review-progress")).toContainText("0 of 47 decided");
+  const detailReads = detailReadsFor.get(page)!;
+  const canvas = page.getByTestId("graph-pane");
+  const node = (name: RegExp) => canvas.getByRole("button", { name });
+  const graphOf = (name: string) => canvas.getByRole("group", { name: `Graph of ${name}` });
+
+  // Next moves the graph's focus to the class that holds the next change.
+  await page.keyboard.press("j");
+  await expect(graphOf("Contract")).toBeVisible();
+  await expect(node(/^Contract, changed in this draft, 3 of 3 changes undecided$/)).toHaveAttribute("aria-current", "true");
+  await expect(node(/^Security deposit, moved in this draft, 5 of 5 changes undecided$/)).toBeVisible();
+  await shot("changed-class");
+  if (phone) return;
+
+  // Clicking a class selects it: the graph refocuses and the pane beside it shows that class's changes.
+  await node(/^Lease, changed in this draft/).click();
+  await expect(graphOf("Lease")).toBeVisible();
+  const detail = page.getByTestId("review-graph-detail");
+  await expect(detail.getByRole("heading", { name: "Lease", exact: true })).toBeVisible();
+  await expect(detail.getByRole("group", { name: /^Label added, German.* on Lease$/ })).toContainText("Mietvertrag");
+  // An added class and the links the draft adds say so in words, not by colour alone.
+  await expect(node(/^Rent escalation clause, added in this draft, 5 of 5 changes undecided$/)).toBeVisible();
+  await expect(canvas.locator('[data-edge-change="added"]')).toHaveText(["+ see also", "+ subclass of"]);
+  const key = canvas.getByRole("group", { name: "Key" });
+  for (const entry of ["Added link", "Added class", "Changed class", "Moved class"]) await expect(key).toContainText(entry);
+  await expect(graphOf("Lease")).toHaveAccessibleDescription(/Rent escalation clause subclass of Lease \(added in this draft\)/);
+  await shot("added-class-and-links");
+
+  // A decision in the pane updates the count on the canvas.
+  await detail.getByRole("group", { name: /^Label added, German.* on Lease$/ }).getByRole("button", { name: /^Accept for/ }).click();
+  await expect(node(/^Lease, changed in this draft, 4 of 5 changes undecided$/)).toBeVisible();
+
+  // The base side supplies what the draft removed: a removed child and a moved-away child, on ghost links.
+  await page.getByRole("tree", { name: "Changed classes" }).getByRole("treeitem", { name: /^Payment,/ }).first().click();
+  await expect(graphOf("Payment")).toBeVisible();
+  await expect(node(/^Late payment fee, removed in this draft, 1 change undecided$/)).toBeVisible();
+  await expect(node(/^Security deposit, moved in this draft/)).toBeVisible();
+  await expect(canvas.locator('[data-edge-change="removed"]')).toHaveText(["− subclass of", "− subclass of"]);
+  for (const entry of ["Removed link", "Removed class"]) await expect(key).toContainText(entry);
+  await shot("removed-ghosts");
+
+  // The Siblings switch is off until asked, then draws the focus's siblings from the draft.
+  await canvas.getByRole("switch", { name: /^Siblings/ }).click();
+  await expect(node(/^Party$/)).toBeVisible();
+  await shot("siblings");
+
+  // A ghost opens from the base ref, in the graph and in the pane.
+  await node(/^Late payment fee, removed/).click();
+  await expect(graphOf("Late payment fee")).toBeVisible();
+  await expect(detail.getByRole("group", { name: /^Entity removed/ })).toContainText("This draft removes the class");
+  await expect.poll(() => detailReads.find(({ iri }) => iri.endsWith("LatePaymentFee"))?.branch).toBe("main");
+  await expect(canvas.locator('[data-edge-change="removed"]')).toHaveText(["− subclass of"]);
+  await shot("ghost-selected");
 });

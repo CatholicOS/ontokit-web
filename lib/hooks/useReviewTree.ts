@@ -85,6 +85,11 @@ export function useReviewTreeScope() {
   return { showAll, setShowAll: fullTreeStore.set };
 }
 
+/** A view other than the tree (the graph) says whether the class it selected is a ghost, read from the base. */
+export function selectReviewGhost(iri: string | null) {
+  ghostStore.set(iri);
+}
+
 /** Test seam: forget the switch and the ghost selection. */
 export function resetReviewTreeState() {
   fullTreeStore.set(false);
