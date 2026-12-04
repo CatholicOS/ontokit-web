@@ -42,6 +42,7 @@ const reads: Record<string, unknown> = {
 /** Review runs on the in-memory backend; the editor's own reads get synthetic answers. */
 async function stubEditor(page: Page, baseURL: string | undefined) {
   const compareCalls: string[] = [];
+  const detailReads: Array<{ iri: string; branch: string | null }> = [];
   await page.route("**/*", (route) => new URL(route.request().url()).origin === baseURL
     ? route.continue()
     : route.abort("blockedbyclient"));
@@ -53,6 +54,7 @@ async function stubEditor(page: Page, baseURL: string | undefined) {
     const entity = /\/ontology\/classes\/([^/]+)$/.exec(pathname);
     if (route.request().method() === "GET" && entity) {
       const iri = decodeURIComponent(entity[1]);
+      detailReads.push({ iri, branch: new URL(route.request().url()).searchParams.get("branch") });
       return route.fulfill({
         json: {
           iri, labels: [{ value: iri.slice(ns.length), lang: "en" }], comments: [],
@@ -63,7 +65,7 @@ async function stubEditor(page: Page, baseURL: string | undefined) {
     }
     return route.fulfill({ status: 404, json: { detail: "No synthetic response for this endpoint." } });
   });
-  return compareCalls;
+  return Object.assign(compareCalls, { detailReads });
 }
 
 async function screenshot(page: Page, name: string) {
@@ -123,4 +125,80 @@ test("reviews a draft from the editor: bar, keys, views, filters, and Exit", asy
   await expect(bar).toHaveCount(0);
   await expect(page).toHaveURL((url) => !url.searchParams.has("review") && url.searchParams.get("branch") === "main");
   expect(compareCalls).toEqual([]);
+});
+
+test("reviews in the tree: pruned branches, marks, ghosts, a branch decision, and every class", async ({ page, baseURL }, testInfo) => {
+  const phone = testInfo.project.name === "phone";
+  const calls = await stubEditor(page, baseURL);
+  const scheme = process.env.REVIEW_COLOR_SCHEME === "dark" ? "dark" : "light";
+  await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+  const shot = (name: string) => screenshot(page, `tree-${name}-${testInfo.project.name}-${scheme}`);
+  await page.goto(reviewUrl());
+  // The dev-only overlay sits over the tree's lower rows.
+  await page.addStyleTag({ content: "nextjs-portal { display: none; }" });
+
+  // Only the changed branch shows, with its roll-up count; the 7-day switch stands down.
+  const tree = page.getByRole("tree", { name: "Changed classes" });
+  const row = (name: string | RegExp) => tree.getByRole("treeitem", { name });
+  await expect(row(/^Legal concept, 43 changes undecided in this branch$/)).toBeVisible();
+  await expect(tree.getByRole("treeitem")).toHaveCount(1);
+  await expect(page.getByRole("switch", { name: "Show recent changes" })).toHaveCount(0);
+
+  // Arrow keys open the branch one level at a time.
+  await tree.focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  await expect(row(/^Payment, 3 changes undecided in this branch$/)).toBeVisible();
+  // Open every level; each loads from the review backend as its row opens.
+  const closed = tree.locator('[role="treeitem"][aria-expanded="false"]');
+  await expect.poll(async () => {
+    if (await closed.count()) await closed.first().getByTestId("toggle-chevron").click();
+    return (await closed.count()) + (await tree.locator(".animate-pulse").count());
+  }, { timeout: 30_000 }).toBe(0);
+  await expect(tree.getByRole("treeitem")).toHaveCount(21);
+
+  // Marks say what changed in words, not by colour alone.
+  await expect(row(/^Rent escalation clause, added, AI proposal, 5 changes undecided$/).first()).toBeVisible();
+  await expect(row(/^Security deposit, moved from Payment, AI proposal, 3 changes undecided$/)).toBeVisible();
+  await expect(row(/^Security deposit, no longer here, moved to Contract, AI proposal, 2 changes undecided$/)).toBeVisible();
+  await expect(row(/^Late payment fee, removed in this draft, AI proposal, 1 change undecided$/)).toBeVisible();
+  await shot("pruned");
+
+  // A branch decision states the whole branch's count before it writes.
+  const disputes = row(/^Dispute resolution, 8 changes undecided in this branch$/);
+  await disputes.hover();
+  await disputes.getByRole("button", { name: "Decide changes in Dispute resolution" }).click();
+  await shot("branch-menu");
+  await page.getByRole("menuitem", { name: "Accept 8 in this branch" }).click();
+  const confirm = page.getByRole("dialog").last();
+  await expect(confirm).toContainText("8 changes");
+  await shot("branch-confirm");
+  await confirm.getByRole("button", { name: /^Accept 8 changes$/ }).click();
+  await expect(row(/^Dispute resolution, all 8 changes decided in this branch$/)).toBeVisible();
+  await expect(row(/^Legal concept, 35 changes undecided in this branch$/)).toBeVisible();
+  await shot("branch-decided");
+
+  // A ghost reads from the base ref; the draft no longer has the class.
+  await row(/^Late payment fee, removed/).click();
+  await expect.poll(() => calls.detailReads.find(({ iri }) => iri.endsWith("LatePaymentFee"))?.branch).toBe("main");
+  await expect(page.getByRole("button", { name: "Propose Edit" })).toHaveCount(0);
+  await shot("ghost-selected");
+  if (phone) await page.getByRole("button", { name: "Classes", exact: true }).click();
+
+  // One switch brings back every class, marks still on.
+  await page.getByRole("switch", { name: "Show every class" }).click();
+  const full = page.getByRole("tree", { name: "Ontology class hierarchy" });
+  await expect(full.getByRole("treeitem", { name: /^Lease, changed, AI proposal, \d+ changes undecided/ })).toBeVisible();
+  await shot("every-class");
+  await page.getByRole("switch", { name: "Show every class" }).click();
+  await expect(tree).toBeVisible();
+
+  // Next walks the tree's order and opens the path to the change it lands on.
+  if (!phone) {
+    await page.goto(reviewUrl());
+    await expect(tree.getByRole("treeitem")).toHaveCount(1);
+    await page.keyboard.press("j");
+    await expect(row(/^Contract, changed, AI proposal, 16 changes undecided in this branch$/)).toHaveAttribute("aria-selected", "true");
+    await shot("next-opens-path");
+  }
 });
