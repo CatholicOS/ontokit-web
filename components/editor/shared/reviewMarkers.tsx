@@ -1,0 +1,110 @@
+import { Check, CornerDownRight, CornerUpRight, Minus, Pencil, Plus, Sparkles, type LucideIcon } from "lucide-react";
+import type { ReviewRowInfo, ReviewRowStatus } from "@/lib/ontology/types";
+import { cn } from "@/lib/utils";
+
+/**
+ * The review tree's marker vocabulary (R8). Every status has its own glyph and
+ * its own box, so a mark reads without colour: a solid square adds, a ring
+ * edits, a notched arrow moves, and a dashed box is a ghost of what was there.
+ */
+const MARKERS: Record<Exclude<ReviewRowStatus, "unchanged">, { label: string; Icon: LucideIcon; box: string }> = {
+  added: {
+    label: "Added",
+    Icon: Plus,
+    box: "rounded-[3px] bg-emerald-700 text-white dark:bg-emerald-500 dark:text-emerald-950",
+  },
+  changed: {
+    label: "Changed",
+    Icon: Pencil,
+    box: "rounded-full text-blue-700 ring-[1.5px] ring-inset ring-blue-700 dark:text-blue-300 dark:ring-blue-300",
+  },
+  moved: {
+    label: "Moved here",
+    Icon: CornerDownRight,
+    box: "rounded-[3px] bg-amber-200 text-amber-950 ring-1 ring-inset ring-amber-700 dark:bg-amber-900/60 dark:text-amber-100 dark:ring-amber-400",
+  },
+  moved_from: {
+    label: "Moved away",
+    Icon: CornerUpRight,
+    box: "rounded-[3px] border border-dashed border-slate-500 text-slate-600 dark:border-slate-400 dark:text-slate-300",
+  },
+  removed: {
+    label: "Removed",
+    Icon: Minus,
+    box: "rounded-[3px] border border-dashed border-red-700 text-red-700 dark:border-red-400 dark:text-red-400",
+  },
+};
+
+const list = (names: string[]) => names.join(" and ");
+
+/** "moved from Payment", "moved to Contract", or nothing. */
+export function reviewMoveText(info: ReviewRowInfo) {
+  if (info.status === "moved" && info.movedFrom.length) return `moved from ${list(info.movedFrom)}`;
+  if (info.status === "moved_from" && info.movedTo.length) return `moved to ${list(info.movedTo)}`;
+  return "";
+}
+
+const changes = (count: number) => `${count.toLocaleString("en-US")} ${count === 1 ? "change" : "changes"}`;
+
+/** What the count column says about a row, in words. */
+export function reviewCountText(info: ReviewRowInfo, hasChildren: boolean) {
+  if (info.undecided > 0) return `${changes(info.undecided)} undecided${hasChildren ? " in this branch" : ""}`;
+  if (info.matching > 0) return `All ${changes(info.matching)} decided${hasChildren ? " in this branch" : ""}`;
+  return "Decided";
+}
+
+/** The row's full accessible name: every mark and count a sighted reviewer sees. */
+export function reviewRowLabel(label: string, info: ReviewRowInfo, hasChildren: boolean) {
+  const status = info.status === "unchanged" ? null
+    : info.status === "moved" ? reviewMoveText(info) || "moved here"
+    : info.status === "moved_from" ? `no longer here, ${reviewMoveText(info) || "moved away"}`
+    : info.status === "removed" ? "removed in this draft"
+    : MARKERS[info.status].label.toLowerCase();
+  return [label, status, info.ai && "AI proposal", reviewCountText(info, hasChildren).toLowerCase()].filter(Boolean).join(", ");
+}
+
+/** The status glyph, drawn before the label. Unchanged ancestors draw nothing. */
+export function ReviewStatusMark({ info }: { info: ReviewRowInfo }) {
+  if (info.status === "unchanged") return null;
+  const { label, Icon, box } = MARKERS[info.status];
+  return (
+    <span role="img" aria-label={label} title={label} data-review-status={info.status} className={cn("flex h-4 w-4 shrink-0 items-center justify-center", box)}>
+      <Icon aria-hidden="true" strokeWidth={3} className={info.status === "changed" ? "h-2 w-2" : "h-3 w-3"} />
+    </span>
+  );
+}
+
+export function ReviewAiMark() {
+  return <Sparkles role="img" aria-hidden={false} aria-label="AI proposal" className="h-3.5 w-3.5 shrink-0 text-purple-700 dark:text-purple-300" />;
+}
+
+/**
+ * The count column. A solid pill means this row itself has undecided changes;
+ * an outlined pill means they sit further down; a check means nothing is left.
+ */
+export function ReviewCount({ info, hasChildren }: { info: ReviewRowInfo; hasChildren: boolean }) {
+  const text = reviewCountText(info, hasChildren);
+  if (info.undecided === 0) {
+    return (
+      <span role="img" aria-label={text} title={text} data-testid="review-row-decided" className="flex h-5 w-5 shrink-0 items-center justify-center text-emerald-700 dark:text-emerald-400">
+        <Check aria-hidden="true" strokeWidth={3} className="h-3.5 w-3.5" />
+      </span>
+    );
+  }
+  return (
+    <span
+      role="img"
+      aria-label={text}
+      title={text}
+      data-testid="review-row-count"
+      className={cn(
+        "flex h-5 min-w-6 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold leading-none tabular-nums",
+        info.selfUndecided > 0
+          ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
+          : "text-slate-700 ring-1 ring-inset ring-slate-400 dark:text-slate-200 dark:ring-slate-500",
+      )}
+    >
+      {info.undecided > 9999 ? `${Math.floor(info.undecided / 1000)}k` : info.undecided.toLocaleString("en-US")}
+    </span>
+  );
+}
