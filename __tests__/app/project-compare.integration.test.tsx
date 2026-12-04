@@ -47,6 +47,8 @@ let backend: CompareBackend;
 let failCompare: number | undefined;
 let failApply: string | undefined;
 let reviewRole: string;
+let applyGate: Promise<void> | undefined;
+const alternateHead = "another-draft";
 let rerenderPage: () => void;
 
 function json(body: unknown, status = 200) {
@@ -64,16 +66,17 @@ async function toResponse(work: () => Promise<unknown>) {
 
 /** Route the typed client's HTTP calls into a fresh in-memory compare backend. */
 function stubApi() {
+  const alternate = createFixtureBackend({ items: buildDemoItems(), head: alternateHead });
   vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     const path = url.pathname.replace("/api/v1/projects/project-1", "");
     if (!path) return json({ id: "project-1", user_role: reviewRole });
-    if (path === "/branches") return json({ items: [{ name: COMPARE_DEMO_BASE }, { name: COMPARE_DEMO_HEAD }], default_branch: COMPARE_DEMO_BASE });
+    if (path === "/branches") return json({ items: [{ name: COMPARE_DEMO_BASE }, { name: COMPARE_DEMO_HEAD }, { name: alternateHead }], default_branch: COMPARE_DEMO_BASE });
     if (path === "/compare") {
       if (failCompare) return new Response("boom", { status: failCompare });
       const params = url.searchParams;
-      return toResponse(() => backend.compare({
+      return toResponse(() => (params.get("head") === alternateHead ? alternate : backend).compare({
         base: params.get("base")!, head: params.get("head")!, cursor: params.get("cursor") ?? undefined,
         limit: Number(params.get("limit")) || undefined,
         change_type: params.getAll("change_type") as never, language: params.getAll("language"),
@@ -88,6 +91,7 @@ function stubApi() {
     if (path === "/compare/decisions" && init?.method === "PUT") return toResponse(() => backend.setDecisions(pair, decisions));
     if (path === "/compare/decisions/bulk" && init?.method === "POST") return toResponse(() => backend.setDecisionsByFilter(pair, decision, filters));
     if (path === "/compare/apply" && init?.method === "POST") {
+      if (applyGate) await applyGate;
       return failApply ? json({ detail: failApply }, 409) : toResponse(() => backend.createPullRequest(pair, title));
     }
     throw new Error(`Unexpected request: ${url.pathname}`);
@@ -127,6 +131,7 @@ beforeEach(() => {
   backend = createFixtureBackend({ items: buildDemoItems() });
   failCompare = undefined;
   failApply = undefined;
+  applyGate = undefined;
   stubApi();
 });
 
@@ -461,6 +466,32 @@ describe("Compare page", () => {
     await waitFor(() => expect(within(row).queryByText("Needs review")).toBeNull());
     await user.click(screen.getByRole("button", { name: "Create with 1 change" }));
     expect(await screen.findByRole("link", { name: "Open pull request #41" })).toBeTruthy();
+  });
+
+  it("does not show an earlier pair's pull request when apply finishes after navigating to another draft", async () => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    applyGate = new Promise<void>((resolve) => { finish = resolve; });
+    renderPage();
+    await loaded();
+    await user.click(screen.getAllByRole("button", { name: /^Accept: / })[0]);
+    await waitFor(() => expect(count()).toContain("1 accepted"));
+    await user.click(screen.getByRole("button", { name: /Create pull request from accepted/ }));
+    await user.click(screen.getByRole("button", { name: "Create with 1 change" }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/compare/apply"))).toBe(true));
+    try {
+      await user.selectOptions(screen.getByLabelText("Head (draft)"), alternateHead);
+      await waitFor(() => expect(count()).toContain("0 accepted"));
+    } finally {
+      const mockedFetch = vi.mocked(fetch);
+      const requestIndex = mockedFetch.mock.calls.findIndex(([url]) => String(url).endsWith("/compare/apply"));
+      await act(async () => {
+        finish();
+        await mockedFetch.mock.results[requestIndex].value;
+      });
+    }
+    expect(await screen.findByRole("button", { name: /Create pull request from accepted \(0\)/ })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Open pull request #41" })).toBeNull();
   });
 
   it("shows an apply conflict as a PR error without calling it a moved ref", async () => {

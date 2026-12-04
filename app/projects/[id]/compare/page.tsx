@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -121,10 +121,18 @@ export default function ComparePage() {
   const scope = describeFilters(filters);
   const hasFilters = FILTER_KEYS.some((key) => filters[key].length > 0);
 
+  const pairContext = useMemo(() => ({ pairKey }), [pairKey]);
+  const activePair = useRef<typeof pairContext | null>(pairContext);
+  useLayoutEffect(() => {
+    activePair.current = pairContext;
+    return () => { activePair.current = null; };
+  }, [pairContext]);
+
   // Review actions and their feedback belong to the current ref pair.
   const [statePair, setStatePair] = useState(pairKey);
   if (statePair !== pairKey) {
     setStatePair(pairKey);
+    setAnnouncement("");
     setUndoStack([]);
     setSelected(new Set());
     setFresh(new Set());
@@ -177,7 +185,7 @@ export default function ComparePage() {
     setActionError(undefined);
     try {
       const result = await action();
-      if (filters.decision.length) {
+      if (activePair.current === pairContext && filters.decision.length) {
         if (listSection.current?.contains(document.activeElement)) {
           listHeading.current?.focus();
         }
@@ -185,9 +193,9 @@ export default function ComparePage() {
       } else {
         await queryClient.invalidateQueries({ queryKey: [...compareKey(id, viewer), "diff"] });
       }
-      return result;
+      return activePair.current === pairContext ? result : undefined;
     } catch (error) {
-      handleError(error, fallback);
+      if (activePair.current === pairContext) handleError(error, fallback);
       return undefined;
     } finally {
       setBusy(false);
@@ -222,6 +230,7 @@ export default function ComparePage() {
       let marks: DecisionMark[] = [];
       if (data!.total <= MAX_DECISION_BATCH) {
         const snapshot = await backend.compare({ ...filters, base: pair!.base, head: pair!.head, limit: MAX_DECISION_BATCH });
+        if (activePair.current !== pairContext) return undefined;
         if (snapshot.base_sha === pair!.base_sha && snapshot.head_sha === pair!.head_sha && !snapshot.next_cursor
           && !snapshot.items.some((item) => item.decision?.stale)) {
           marks = snapshot.items.map(recoverMark);
@@ -252,13 +261,16 @@ export default function ComparePage() {
     setBusy(true);
     try {
       const result = await backend.requestRevision(pair, [...selected], instruction);
+      if (activePair.current !== pairContext) return false;
       setFresh(new Set(result.items.map((item) => item.change_id)));
       setSelected(new Set());
       setUndoStack([]);
       await restartComparison();
+      if (activePair.current !== pairContext) return false;
       setAnnouncement(`AI revised ${countLabel(result.items.length, "change")} in batch ${result.batch_id}. Review the new proposals.`);
       return true;
     } catch (error) {
+      if (activePair.current !== pairContext) return false;
       if (isHeadMovedError(error)) handleError(error, "");
       else setReviseError(getApiErrorMessage(error, "The AI could not revise these changes."));
       return false;
@@ -273,6 +285,7 @@ export default function ComparePage() {
     setBusy(true);
     try {
       const stored = await backend.listDecisions(pair);
+      if (activePair.current !== pairContext) return;
       if (stored.base_sha !== pair.base_sha || stored.head_sha !== pair.head_sha) {
         setHeadMoved(true);
         return;
@@ -286,9 +299,11 @@ export default function ComparePage() {
         return;
       }
       const result = await backend.createPullRequest(pair, title);
+      if (activePair.current !== pairContext) return;
       setPrResult(result);
       setAnnouncement(`Created pull request #${result.pull_request_number}.`);
     } catch (error) {
+      if (activePair.current !== pairContext) return;
       if (isHeadMovedError(error)) handleError(error, "");
       else setPrError(getApiErrorMessage(error, "Could not create the pull request."));
     } finally {
