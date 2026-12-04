@@ -1,0 +1,556 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useSession } from "next-auth/react";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { reviewHref } from "@/lib/review/reviewUrl";
+import { AlertTriangle, ArrowLeft, GitCompare, Keyboard, ListTree, Network, RefreshCw } from "lucide-react";
+import { Header } from "@/components/layout/header";
+import { Button } from "@/components/ui/button";
+import { CompareChangeRow } from "@/components/compare/CompareChangeRow";
+import {
+  BulkActions,
+  BulkFailureNotice,
+  CompareDigest,
+  DecisionConfirmation,
+  CreatePullRequest,
+  RefPickers,
+  ReviewProgress,
+  RevisePanel,
+  UndoButton,
+} from "@/components/compare/CompareControls";
+import {
+  COMPARE_PAGE_SIZE,
+  needsRenewal,
+  normalizeCompareFilters,
+  sanitizeRef,
+  type CompareDecision,
+  type CompareFilters,
+  type CompareItem,
+} from "@/lib/api/compare";
+import { ApiError, getApiErrorMessage } from "@/lib/api/client";
+import { canRevise, changeControlLabel, countLabel, describeFilters, entityTypeLabel, shortIri } from "@/lib/compare/format";
+import { compareKey, useCompare, useCompareBackend, useComparePermission, useCompareRefs } from "@/lib/hooks/useCompare";
+import { useReviewSession } from "@/lib/hooks/useReviewSession";
+import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
+
+const FILTER_KEYS = ["change_type", "language", "origin", "entity_type", "decision"] as const;
+
+function isOversizedPage(error: unknown) {
+  return error instanceof ApiError && error.status === 413
+    && typeof error.detail === "string" && error.detail.includes("smaller page");
+}
+
+function groupByEntity(items: CompareItem[]) {
+  const groups: Array<{ iri: string; items: CompareItem[] }> = [];
+  for (const item of items) {
+    const last = groups.at(-1);
+    if (last?.iri === item.entity.iri) last.items.push(item);
+    else groups.push({ iri: item.entity.iri, items: [item] });
+  }
+  return groups;
+}
+
+export default function ComparePage() {
+  const { data: session, status: sessionStatus } = useSession();
+  const { id } = useParams<{ id: string }>();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const projectHomeHref = useProjectHomeHref(id);
+  const backend = useCompareBackend(id, session?.accessToken);
+  const queryClient = useQueryClient();
+  const revisionAvailable = backend.requestRevision !== undefined;
+  const viewer = revisionAvailable ? "demo" : sessionStatus === "loading" ? null
+    : session?.accessToken ? `account:${session.user?.id ?? session.user?.email ?? ""}` : "anonymous";
+  const refsQuery = useCompareRefs(id, backend, viewer);
+  const permission = useComparePermission(id, viewer, session?.accessToken);
+  const canReview = revisionAvailable || (permission.isSuccess && permission.data);
+
+  const urlBase = sanitizeRef(searchParams.get("base"));
+  const urlHead = sanitizeRef(searchParams.get("head"));
+  const base = urlBase ?? (searchParams.has("base") ? undefined : refsQuery.data?.default_base ?? undefined);
+  const head = urlHead ?? (searchParams.has("head") ? undefined : refsQuery.data?.suggested_head ?? undefined);
+  const filters = useMemo(() => normalizeCompareFilters(
+    Object.fromEntries(FILTER_KEYS.map((key) => [key, searchParams.getAll(key)])) as CompareFilters,
+  ), [searchParams]);
+  const pairKey = JSON.stringify([id, viewer, base, head]);
+  const [pageSize, setPageSize] = useState(COMPARE_PAGE_SIZE);
+  const filterKey = JSON.stringify([pairKey, filters, pageSize]);
+
+  const [cursors, setCursors] = useState<{ key: string; stack: Array<string | undefined> }>({ key: filterKey, stack: [undefined] });
+  const stack = cursors.key === filterKey ? cursors.stack : [undefined];
+  if (cursors.key !== filterKey) setCursors({ key: filterKey, stack: [undefined] });
+  const cursor = stack.at(-1);
+  const sameRefs = !!base && base === head;
+  const query = base && head && !sameRefs ? { base, head, ...filters, cursor, limit: pageSize } : undefined;
+  const compare = useCompare(id, backend, query, viewer);
+  const data = compare.data && compare.data.base === base && compare.data.head === head ? compare.data : undefined;
+  const [reloading, setReloading] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [editing, setEditing] = useState<string>();
+  const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const [reviseError, setReviseError] = useState<string>();
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [showKeys, setShowKeys] = useState(false);
+  const cursorExpired = !!cursor && compare.error instanceof ApiError && compare.error.status === 409;
+  const rowRefs = useRef<Array<HTMLLIElement | null>>([]);
+  const listHeading = useRef<HTMLHeadingElement>(null);
+  const listSection = useRef<HTMLElement>(null);
+
+  // Decisions, bulk actions, undo, and the pull request run through the shared review session.
+  const review = useReviewSession({
+    projectId: id, backend, viewer, base, head, filters, canReview: !!canReview,
+    source: { data, blocked: reloading || cursorExpired || compare.isFetching || compare.isError || compare.isPlaceholderData },
+    onWrote: afterWrite,
+  });
+  const { headMoved, announcement } = review;
+  const needsReload = headMoved || cursorExpired;
+  const busy = review.busy || reloading;
+  const actionsBlocked = review.blocked || needsReload;
+  const snapshot = JSON.stringify([pairKey, review.pair?.base_sha, review.pair?.head_sha]);
+
+  const items = useMemo(() => data?.items ?? [], [data]);
+  const groups = useMemo(() => groupByEntity(items), [items]);
+  const names = useMemo(() => {
+    const byLabel = new Map<string, CompareItem[]>();
+    for (const item of items) {
+      const label = changeControlLabel(item);
+      const same = byLabel.get(label);
+      if (same) same.push(item);
+      else byLabel.set(label, [item]);
+    }
+    const labels = new Map<string, string>();
+    for (const [label, entries] of byLabel) {
+      if (entries.length === 1) {
+        labels.set(entries[0].change_id, label);
+        continue;
+      }
+      entries.forEach((item, index) => {
+        const value = (item.decision?.edited_value ?? item.after ?? item.before)?.value;
+        const detail = value ? `, ${Array.from(value).slice(0, 80).join("")}` : "";
+        labels.set(item.change_id, `${label}. Change ${index + 1} of ${entries.length}${detail}`);
+      });
+    }
+    return labels;
+  }, [items]);
+  const scope = describeFilters(filters);
+  const hasFilters = FILTER_KEYS.some((key) => filters[key].length > 0);
+
+  // Row selection and inline edits belong to the current ref pair.
+  const [statePair, setStatePair] = useState(pairKey);
+  if (statePair !== pairKey) {
+    setStatePair(pairKey);
+    setSelected(new Set());
+    setFresh(new Set());
+    setEditing(undefined);
+    setReviseError(undefined);
+  }
+  useEffect(() => { setActiveIndex(0); }, [filterKey, cursor]);
+
+  // Quick successive filter clicks must build on each other, not on the URL the
+  // router has not committed yet.
+  const latestQuery = useRef(searchParams.toString());
+  useEffect(() => { latestQuery.current = searchParams.toString(); }, [searchParams]);
+
+  function updateUrl(update: (next: URLSearchParams) => void) {
+    const next = new URLSearchParams(latestQuery.current);
+    update(next);
+    const queryString = next.toString();
+    latestQuery.current = queryString;
+    router.push(queryString ? `${pathname}?${queryString}` : pathname, { scroll: false });
+  }
+
+  function toggleFilter(key: keyof CompareFilters, value: string) {
+    updateUrl((next) => {
+      const values = next.getAll(key);
+      next.delete(key);
+      const toggled = values.includes(value) ? values.filter((entry) => entry !== value) : [...values, value];
+      for (const entry of toggled) next.append(key, entry);
+    });
+  }
+
+  function clearFilters() {
+    updateUrl((next) => FILTER_KEYS.forEach((key) => next.delete(key)));
+  }
+
+  /** A decision can shift a decision-filtered page's offsets, so those restart at page one. */
+  async function afterWrite() {
+    if (filters.decision.length) {
+      if (listSection.current?.contains(document.activeElement)) listHeading.current?.focus();
+      await restartComparison();
+    } else {
+      await queryClient.invalidateQueries({ queryKey: [...compareKey(id, viewer), "diff"] });
+    }
+  }
+
+  async function decide(item: CompareItem, decision: CompareDecision | null) {
+    await review.decide(item, decision);
+  }
+
+  async function saveEdit(item: CompareItem, value: string | null) {
+    const outcome = await review.saveEdit(item, value);
+    if (outcome.status !== "saved") return;
+    setEditing(undefined);
+    rowRefs.current[items.indexOf(item)]?.focus();
+  }
+
+  const undo = () => review.undo();
+
+  async function revise(instruction: string) {
+    setReviseError(undefined);
+    const result = await review.reviseSelected([...selected], instruction);
+    if (!result) return false;
+    if ("error" in result) {
+      setReviseError(result.error);
+      return false;
+    }
+    setFresh(new Set(result.items.map((item) => item.change_id)));
+    setSelected(new Set());
+    await restartComparison();
+    review.announce(`AI revised ${countLabel(result.items.length, "change")} in batch ${result.batch_id}. Review the new proposals.`);
+    return true;
+  }
+
+  async function restartComparison() {
+    await queryClient.invalidateQueries({ queryKey: [...compareKey(id, viewer), "diff"], refetchType: "none" });
+    setCursors((current) => current.key === filterKey ? { key: filterKey, stack: [undefined] } : current);
+    if (!cursor) await compare.refetch();
+  }
+
+  async function reloadAfterMove() {
+    if (busy) return;
+    setReloading(true);
+    review.clearUndo();
+    setSelected(new Set());
+    setEditing(undefined);
+    review.setPullRequestError(undefined);
+    review.setError(undefined);
+    try {
+      await restartComparison();
+    } finally {
+      review.acknowledgeMove();
+      setReloading(false);
+    }
+  }
+
+  function toggleSelect(item: CompareItem) {
+    if (!revisionAvailable || !canRevise(item)) return;
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(item.change_id)) next.delete(item.change_id);
+      else next.add(item.change_id);
+      return next;
+    });
+  }
+
+  function focusRow(index: number) {
+    const bounded = Math.max(0, Math.min(items.length - 1, index));
+    setActiveIndex(bounded);
+    rowRefs.current[bounded]?.focus();
+  }
+
+  function onRowKeyDown(event: KeyboardEvent<HTMLLIElement>, item: CompareItem, index: number) {
+    if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
+    const key = event.key;
+    const handled = (() => {
+      if (key === "ArrowDown" || key === "j") { focusRow(index + 1); return true; }
+      if (key === "ArrowUp" || key === "k") { focusRow(index - 1); return true; }
+      if (key === "Home") { focusRow(0); return true; }
+      if (key === "End") { focusRow(items.length - 1); return true; }
+      if (key === "a") { void decide(item, item.decision?.decision === "accepted" && !needsRenewal(item.decision) ? null : "accepted"); return true; }
+      if (key === "r") { void decide(item, item.decision?.decision === "rejected" && !needsRenewal(item.decision) ? null : "rejected"); return true; }
+      if (key === "x" || key === " ") { toggleSelect(item); return true; }
+      if (key === "u") { void undo(); return true; }
+      return false;
+    })();
+    if (handled) event.preventDefault();
+  }
+
+  const refs = refsQuery.data?.refs ?? [];
+  const error = compare.error;
+  const notFound = error instanceof ApiError && (error.status === 404 || error.status === 422);
+  const oversized = error instanceof ApiError && error.status === 413;
+  const canShrinkPage = isOversizedPage(error) && pageSize > 1;
+  const shrinkPage = () => setPageSize((size) => Math.max(1, Math.floor(size / 2)));
+  const pageStart = (stack.length - 1) * pageSize;
+  const counts = data?.summary.by_decision;
+  const status = !query ? "" : compare.isLoading ? "Loading changes." : compare.isError && !data ? "Failed to load changes." : announcement;
+
+  return (
+    <div className="flex min-h-screen flex-col bg-slate-50 dark:bg-slate-950">
+      <Header />
+      <main id="main-content" className="mx-auto w-full max-w-6xl flex-1 space-y-4 px-4 py-6 sm:py-8">
+        <Link
+          href={projectHomeHref}
+          className="inline-flex items-center gap-1 rounded-sm text-sm text-slate-600 hover:text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-400 dark:hover:text-slate-200 dark:focus-visible:ring-primary-400"
+        >
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+          Back to project
+        </Link>
+
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Compare and review</h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Review each change the draft makes to the original. Accepted changes go into a pull request; rejected changes stay out.
+            </p>
+          </div>
+          {base && head && (
+            <nav aria-label="Review views" className="flex gap-2">
+              {(["tree", "graph"] as const).map((view) => (
+                <Link
+                  key={view}
+                  href={reviewHref(id, { base, head, filters, view })}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 max-md:h-11 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 dark:focus-visible:ring-primary-400"
+                >
+                  {view === "tree" ? <ListTree aria-hidden="true" className="h-4 w-4" /> : <Network aria-hidden="true" className="h-4 w-4" />}
+                  {view === "tree" ? "Review in Tree" : "Review in Graph"}
+                </Link>
+              ))}
+            </nav>
+          )}
+        </div>
+
+        <section aria-label="Branches to compare" className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900 sm:p-5">
+          {refsQuery.isError ? (
+            <p role="alert" className="flex items-center gap-2 text-sm text-red-700 dark:text-red-400">
+              <AlertTriangle aria-hidden="true" className="h-4 w-4" />
+              Could not load branches.
+              <Button type="button" size="sm" variant="outline" onClick={() => void refsQuery.refetch()}>Retry</Button>
+            </p>
+          ) : (
+            <RefPickers
+              refs={refs}
+              base={base}
+              head={head}
+              onChange={(next) => updateUrl((params) => {
+                params.set("base", next.base ?? "");
+                params.set("head", next.head ?? "");
+              })}
+            />
+          )}
+        </section>
+
+        <p role="status" aria-live="polite" className="sr-only">{status}</p>
+
+        {needsReload && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-400 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+            <AlertTriangle aria-hidden="true" className="h-4 w-4" />
+            <span className="flex-1">{cursorExpired
+              ? getApiErrorMessage(compare.error, "These pages changed. Reload to start from the first page.")
+              : "The compared refs changed since you loaded them. Reload to review the latest changes and check earlier decisions."}</span>
+            <Button type="button" size="sm" disabled={busy} onClick={() => void reloadAfterMove()} className="gap-1"><RefreshCw aria-hidden="true" className="h-4 w-4" />Reload</Button>
+          </div>
+        )}
+        {data && compare.isError && !needsReload && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-red-300 p-4 text-sm text-red-800 dark:border-red-700 dark:text-red-300">
+            <span className="flex-1">{oversized ? error.userMessage : "Could not refresh changes. Retry before saving a decision."}</span>
+            <Button type="button" size="sm" variant="outline" disabled={compare.isFetching} onClick={canShrinkPage ? shrinkPage : () => void compare.refetch()}>
+              {canShrinkPage ? "Try smaller page" : "Retry refresh"}
+            </Button>
+          </div>
+        )}
+        {review.undoUnavailable && (
+          <p role="status" className="text-sm text-slate-700 dark:text-slate-300">Undo is unavailable for this batch.</p>
+        )}
+        {review.error && (
+          <p role="alert" className="flex items-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
+            <AlertTriangle aria-hidden="true" className="h-4 w-4" />
+            {review.error}
+          </p>
+        )}
+        {review.bulkFailure && <BulkFailureNotice failure={review.bulkFailure} disabled={actionsBlocked} onRetry={() => void review.retryBulk()} />}
+
+        {!query || viewer === null ? (
+          <div className="space-y-2 rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
+            <GitCompare aria-hidden="true" className="mx-auto h-5 w-5 text-slate-500 dark:text-slate-400" />
+            <p className="text-sm font-medium text-slate-900 dark:text-white">
+              {sameRefs ? "Base and head are the same branch" : viewer === null || refsQuery.isLoading ? "Loading branches…" : "Choose a base and a head to compare"}
+            </p>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {sameRefs ? "Pick a different head, such as the AI draft branch." : "The base holds the original; the head holds the draft to review."}
+            </p>
+          </div>
+        ) : !data && compare.isFetching ? (
+          <div aria-hidden="true" className="space-y-3 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900">
+            {[0, 1, 2, 3].map((row) => (
+              <div key={row} className="space-y-2 border-b border-slate-100 pb-3 last:border-0 dark:border-slate-800">
+                <div className="h-4 w-40 animate-pulse rounded-sm bg-slate-200 dark:bg-slate-700" />
+                <div className="h-3 w-72 max-w-full animate-pulse rounded-sm bg-slate-200 dark:bg-slate-700" />
+              </div>
+            ))}
+          </div>
+        ) : !data && cursorExpired ? null : !data ? (
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
+            <p className="flex items-center justify-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
+              <AlertTriangle aria-hidden="true" className="h-4 w-4" />
+              {notFound ? "These branches could not be compared" : "Failed to load changes"}
+            </p>
+            {(notFound || oversized) && <p className="text-sm text-slate-600 dark:text-slate-400">{getApiErrorMessage(error, "Check that both branches still exist.")}</p>}
+            <Button type="button" size="sm" onClick={canShrinkPage ? shrinkPage : () => void compare.refetch()}>
+              {canShrinkPage ? "Try smaller page" : "Retry"}
+            </Button>
+          </div>
+        ) : (
+          <>
+            <CompareDigest summary={data.summary} filters={filters} onToggle={toggleFilter} onClear={clearFilters} />
+
+            {canReview ? <section aria-label="Review actions" className="z-10 space-y-3 rounded-lg sm:sticky sm:top-0 border border-slate-200 bg-white/95 p-3 shadow-xs backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95 sm:p-4">
+              <div className="flex flex-wrap items-center gap-3">
+                {counts && <ReviewProgress counts={counts} />}
+                <UndoButton label={review.undoLabel} disabled={actionsBlocked} onUndo={() => void undo()} />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <BulkActions key={JSON.stringify([filterKey, snapshot])} matching={data.total} scope={scope} disabled={actionsBlocked} onBulk={(decision) => void review.bulk(decision, { preconfirmed: true, undoable: true })} />
+                <CreatePullRequest
+                  key={pairKey}
+                  projectId={id}
+                  accepted={counts?.accepted ?? 0}
+                  head={data.head}
+                  busy={actionsBlocked}
+                  result={review.pullRequest}
+                  existing={data.summary.pull_request ?? undefined}
+                  error={review.pullRequestError}
+                  onCreate={(title) => void review.createPullRequest(title)}
+                />
+              </div>
+              {review.confirmation && (
+                <DecisionConfirmation confirmation={review.confirmation} disabled={actionsBlocked} onConfirm={() => void review.confirm()} onCancel={review.cancel} />
+              )}
+            </section> : (
+              <p role="status" className="text-sm text-slate-600 dark:text-slate-400">
+                {permission.isLoading ? "Checking review access…" : permission.isError
+                  ? "Could not check review access. Reload to try again."
+                  : "Only project editors, admins, and owners can save review decisions."}
+              </p>
+            )}
+
+            {revisionAvailable && <RevisePanel
+              selectedCount={selected.size}
+              busy={actionsBlocked}
+              error={reviseError}
+              onSubmit={revise}
+              onClear={() => setSelected(new Set())}
+            />}
+
+            <section ref={listSection} aria-labelledby="compare-list-heading" aria-busy={compare.isFetching} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-700 sm:px-5">
+                <h2 id="compare-list-heading" ref={listHeading} tabIndex={-1} className="font-semibold text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-white">
+                  Changes by entity
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  {compare.isPlaceholderData ? "Loading changes…" : data.total === 0 ? "No matching changes"
+                    : `${(pageStart + 1).toLocaleString("en-US")}–${(pageStart + items.length).toLocaleString("en-US")} of ${countLabel(data.total, "matching change")}`}
+                </p>
+                <button
+                  type="button"
+                  aria-expanded={showKeys}
+                  aria-controls="compare-keys"
+                  onClick={() => setShowKeys(!showKeys)}
+                  className="inline-flex items-center gap-1 rounded-sm text-sm text-slate-700 hover:text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-300 dark:hover:text-white"
+                >
+                  <Keyboard aria-hidden="true" className="h-4 w-4" />
+                  Keyboard shortcuts
+                </button>
+              </div>
+              {showKeys && (
+                <dl id="compare-keys" className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-b border-slate-200 px-4 py-3 text-sm text-slate-700 dark:border-slate-700 dark:text-slate-300 sm:grid-cols-[auto_1fr_auto_1fr] sm:px-5">
+                  {[["↓ or J", "Next change"], ["↑ or K", "Previous change"], ["A", "Accept or clear"], ["R", "Reject or clear"], ["E", "Edit proposed value"], ["X or Space", "Select for AI revision"], ["U", "Undo last decision"], ["Ctrl+Enter", "Save an edit"]].map(([keys, action]) => (
+                    <div key={keys} className="contents">
+                      <dt><kbd className="rounded-sm border border-slate-300 px-1 font-mono text-xs dark:border-slate-600">{keys}</kbd></dt>
+                      <dd>{action}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+
+              {items.length === 0 ? (
+                <div className="space-y-2 p-8 text-center">
+                  <p className="text-sm font-medium text-slate-900 dark:text-white">
+                    {hasFilters ? "No changes match these filters" : "No differences between these branches"}
+                  </p>
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {hasFilters ? "Clear a filter to see more changes." : "The head matches the base, so there is nothing to review."}
+                  </p>
+                  {hasFilters && <Button type="button" size="sm" variant="outline" onClick={clearFilters}>Clear filters</Button>}
+                </div>
+              ) : (
+                <div>
+                  {groups.map((group) => {
+                    const entity = group.items[0].entity;
+                    return (
+                      <section key={`${group.iri}-${group.items[0].change_id}`} aria-labelledby={`entity-${group.items[0].change_id}`} className="border-b border-slate-200 last:border-0 dark:border-slate-700">
+                        <div className="flex flex-wrap items-baseline gap-x-2 bg-slate-50 px-4 py-2 dark:bg-slate-800/60 sm:px-5">
+                          <h3 id={`entity-${group.items[0].change_id}`} className="min-w-0 wrap-anywhere font-semibold text-slate-900 dark:text-white"><bdi dir="auto">{entity.label || shortIri(entity.iri)}</bdi></h3>
+                          <span className="text-xs text-slate-600 dark:text-slate-400">{entityTypeLabel(entity.type)}</span>
+                          <span className="min-w-0 truncate font-mono text-xs text-slate-500 dark:text-slate-400" title={entity.iri}>{entity.iri}</span>
+                          <span className="ml-auto text-xs text-slate-600 dark:text-slate-400">{countLabel(group.items.length, "change")}</span>
+                        </div>
+                        <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {group.items.map((item) => {
+                            const index = items.indexOf(item);
+                            return (
+                              <CompareChangeRow
+                                key={item.change_id}
+                                ref={(element) => { rowRefs.current[index] = element; }}
+                                item={item}
+                                actionLabel={names.get(item.change_id)!}
+                                canReview={canReview}
+                                revisionAvailable={revisionAvailable}
+                                isFresh={fresh.has(item.change_id)}
+                                isSelected={selected.has(item.change_id)}
+                                isEditing={editing === item.change_id}
+                                isBusy={actionsBlocked}
+                                tabIndex={index === activeIndex ? 0 : -1}
+                                onFocusRow={() => setActiveIndex(index)}
+                                onKeyDown={(event) => onRowKeyDown(event, item, index)}
+                                onDecide={(decision) => void decide(item, decision)}
+                                onToggleSelect={() => toggleSelect(item)}
+                                onStartEdit={() => setEditing(item.change_id)}
+                                onCancelEdit={() => { setEditing(undefined); rowRefs.current[index]?.focus(); }}
+                                onSaveEdit={(value) => void saveEdit(item, value)}
+                              />
+                            );
+                          })}
+                        </ul>
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
+
+              {(!compare.isPlaceholderData && (stack.length > 1 || data.next_cursor)) && (
+                <nav aria-label="Change pages" className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-700 sm:px-5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={stack.length <= 1 || busy || needsReload || compare.isFetching}
+                    onClick={() => { setCursors({ key: filterKey, stack: stack.slice(0, -1) }); listHeading.current?.focus(); }}
+                  >
+                    Previous
+                  </Button>
+                  <span className="text-sm text-slate-600 dark:text-slate-400">
+                    Page {stack.length.toLocaleString("en-US")} of {Math.max(1, Math.ceil(data.total / pageSize)).toLocaleString("en-US")}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!data.next_cursor || busy || needsReload || compare.isFetching}
+                    onClick={() => { setCursors({ key: filterKey, stack: [...stack, data.next_cursor ?? undefined] }); listHeading.current?.focus(); }}
+                  >
+                    Next
+                  </Button>
+                </nav>
+              )}
+            </section>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}

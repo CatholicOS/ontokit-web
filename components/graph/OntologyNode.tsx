@@ -2,10 +2,10 @@
 
 import { memo } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { ExternalLink, Expand } from "lucide-react";
+import { CornerDownRight, ExternalLink, Expand, Minus, PenLine, Plus } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { LineageRole } from "@/lib/graph/lineage";
-import type { GraphNodeType } from "@/lib/graph/types";
+import type { GraphChange, GraphNodeReview, GraphNodeType } from "@/lib/graph/types";
 
 export interface OntologyNodeData {
   [key: string]: unknown;
@@ -16,6 +16,8 @@ export interface OntologyNodeData {
   deprecated?: boolean;
   childCount?: number;
   isExpanded?: boolean;
+  /** Review mode: what the draft does to this class. */
+  review?: GraphNodeReview;
   onNavigate?: (iri: string) => void;
   onExpandNode?: (iri: string) => void;
 }
@@ -43,6 +45,45 @@ const nodeStyles: Record<GraphNodeType, string> = {
     "border border-dashed border-slate-400 bg-white dark:bg-slate-800 dark:border-slate-500",
 };
 
+/**
+ * Review mode: each kind of change has its own border pattern, glyph, and word,
+ * so it reads without colour. The card keeps its place in the lineage.
+ */
+export const NODE_CHANGE_STYLES: Record<GraphChange, { word: string; icon: typeof Plus; card: string; focus: string; line: string }> = {
+  added: {
+    word: "Added", icon: Plus,
+    card: "border-2 border-emerald-600 bg-emerald-50 dark:border-emerald-400 dark:bg-emerald-950/50",
+    focus: "ring-emerald-400 dark:ring-emerald-400/70",
+    line: "text-emerald-800 dark:text-emerald-300",
+  },
+  removed: {
+    word: "Removed", icon: Minus,
+    card: "border-2 border-dashed border-rose-600 bg-rose-50 shadow-none dark:border-rose-400 dark:bg-rose-950/40",
+    focus: "border-2 border-dashed border-white ring-rose-400 dark:border-white dark:ring-rose-400/70",
+    line: "text-rose-800 dark:text-rose-300",
+  },
+  changed: {
+    word: "Changed", icon: PenLine,
+    card: "border border-slate-300 border-l-[6px] border-l-amber-500 bg-white dark:border-slate-600 dark:border-l-amber-400 dark:bg-slate-800",
+    focus: "ring-amber-400 dark:ring-amber-400/70",
+    line: "text-amber-900 dark:text-amber-300",
+  },
+  moved: {
+    word: "Moved", icon: CornerDownRight,
+    card: "border-2 border-double border-amber-600 bg-amber-50 dark:border-amber-400 dark:bg-amber-950/40",
+    focus: "ring-amber-400 dark:ring-amber-400/70",
+    line: "text-amber-900 dark:text-amber-300",
+  },
+};
+
+/** "added, 5 changes undecided" — the words a marker stands for. */
+export function reviewWords({ change, total, undecided }: GraphNodeReview): string {
+  const left = undecided === 0
+    ? (total === 1 ? "1 change decided" : `all ${total} changes decided`)
+    : total === 1 ? "1 change undecided" : `${undecided} of ${total} changes undecided`;
+  return `${change} in this draft, ${left}`;
+}
+
 const typeBadge: Partial<Record<GraphNodeType, { letter: string; className: string }>> = {
   individual: {
     letter: "I",
@@ -58,11 +99,13 @@ export const OntologyNode = memo(function OntologyNode({
   data,
   id,
 }: OntologyNodeProps) {
-  const { label, nodeType, role, deprecated, childCount, isExpanded, onNavigate, onExpandNode } = data;
+  const { label, nodeType, role, deprecated, childCount, isExpanded, review, onNavigate, onExpandNode } = data;
+  const mark = review && NODE_CHANGE_STYLES[review.change];
+  const MarkIcon = mark?.icon;
 
   const isFocus = nodeType === "focus";
   const isWebLink = nodeType === "external" && /^https?:\/\//i.test(id);
-  const showChildCount = childCount !== undefined && childCount > 0 && nodeType !== "external";
+  const showChildCount = !review && childCount !== undefined && childCount > 0 && nodeType !== "external";
 
   const handleClick = () => {
     // External nodes are not ontology entities: open web IRIs in a new tab,
@@ -104,11 +147,13 @@ export const OntologyNode = memo(function OntologyNode({
         "focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary-500 dark:focus-visible:outline-primary-300",
         nodeStyles[nodeType],
         role === "sibling" && nodeType === "class" && "bg-slate-50 dark:bg-slate-800/70",
+        mark && (isFocus ? mark.focus : mark.card),
       )}
+      data-change={review?.change}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onKeyDown={handleKeyDown}
-      aria-label={`${label}${nodeType === "unexplored" ? " (click to expand)" : isWebLink ? " (opens in a new tab)" : ""}`}
+      aria-label={`${label}${review ? `, ${reviewWords(review)}` : ""}${nodeType === "unexplored" ? " (click to expand)" : isWebLink ? " (opens in a new tab)" : ""}`}
       title={nodeType === "external" ? id : label}
     >
       <Handle type="target" position={Position.Bottom} className="h-px! w-px! border-0! opacity-0!" />
@@ -130,8 +175,9 @@ export const OntologyNode = memo(function OntologyNode({
             isFocus
               ? "text-[17px] font-semibold text-white"
               : "text-[15px] font-medium text-slate-900 dark:text-slate-50",
-            showChildCount ? "truncate" : "line-clamp-2",
+            showChildCount || review ? "truncate" : "line-clamp-2",
             deprecated && "line-through opacity-70",
+            review?.change === "removed" && "line-through decoration-rose-500/80",
             nodeType === "external" && "text-slate-700 dark:text-slate-300",
           )}
         >
@@ -157,6 +203,15 @@ export const OntologyNode = memo(function OntologyNode({
         </span>
       )}
 
+      {mark && MarkIcon && review && (
+        <span className={cn("mt-1 flex items-center gap-1 text-[12px] font-medium leading-none", isFocus ? "text-white" : mark.line)}>
+          <MarkIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          {mark.word}
+          <span className={cn("font-normal", isFocus ? "text-primary-100" : "text-slate-600 dark:text-slate-300")}>
+            {review.undecided === 0 ? "all decided" : `${review.undecided} to decide`}
+          </span>
+        </span>
+      )}
       <Handle type="source" position={Position.Top} className="h-px! w-px! border-0! opacity-0!" />
     </div>
   );

@@ -44,10 +44,15 @@ const EDGE_NAMES: Record<OntologyGraphEdge["edgeType"], string> = {
   relation: "related to",
 };
 
-/** The words drawn on an edge and read out for it. */
-export function edgeLabel(edge: Pick<OntologyGraphEdge, "edgeType" | "label">): string {
+function edgeName(edge: Pick<OntologyGraphEdge, "edgeType" | "label">): string {
   if (edge.edgeType === "relation" && edge.label) return edge.label;
   return EDGE_NAMES[edge.edgeType];
+}
+
+/** The words drawn on an edge. A link the draft adds or removes leads with a plus or minus sign. */
+export function edgeLabel(edge: Pick<OntologyGraphEdge, "edgeType" | "label" | "change">): string {
+  const sign = edge.change === "added" ? "+ " : edge.change === "removed" ? "\u2212 " : "";
+  return `${sign}${edgeName(edge)}`;
 }
 
 /** Longest distance from `start` along `next`, per reachable node; cycles are cut. */
@@ -190,6 +195,9 @@ export function describeGraphView(view: GraphView): string {
   const focus = labels.get(view.focusId);
   if (!focus) return "";
   const relationships = view.edges.map(edge =>
-    `${labels.get(edge.source)} ${edgeLabel(edge)} ${labels.get(edge.target)}`);
-  return `Graph of ${focus}. ${relationships.length} relationships: ${relationships.join("; ")}.`;
+    `${labels.get(edge.source)} ${edgeName(edge)} ${labels.get(edge.target)}${edge.change ? ` (${edge.change} in this draft)` : ""}`);
+  const changes = view.nodes.filter(n => n.review).map(n =>
+    `${n.label}: ${n.review!.change} in this draft, ${n.review!.undecided} of ${n.review!.total} changes undecided`);
+  return `Graph of ${focus}. ${relationships.length} relationships: ${relationships.join("; ")}.`
+    + (changes.length ? ` ${changes.length} changed classes: ${changes.join("; ")}.` : "");
 }

@@ -5,6 +5,16 @@ export type GraphNodeType = "focus" | "class" | "root" | "individual" | "propert
  */
 export type GraphEdgeType = "subClassOf" | "equivalentClass" | "disjointWith" | "seeAlso" | "relation";
 
+/** What a draft under review does to a class. A moved class changed parents. */
+export type GraphChange = "added" | "removed" | "changed" | "moved";
+
+export interface GraphNodeReview {
+  change: GraphChange;
+  /** Changes on the class, and how many still wait for a decision. */
+  total: number;
+  undecided: number;
+}
+
 export interface OntologyGraphNode {
   id: string;
   label: string;
@@ -12,6 +22,8 @@ export interface OntologyGraphNode {
   deprecated?: boolean;
   childCount?: number;
   isExpanded?: boolean;
+  /** Set only in review mode, for a class the draft touches. */
+  review?: GraphNodeReview;
 }
 
 export interface OntologyGraphEdge {
@@ -21,6 +33,8 @@ export interface OntologyGraphEdge {
   edgeType: GraphEdgeType;
   /** Display name for a "relation" edge; other types have fixed names. */
   label?: string;
+  /** Set only in review mode: the draft adds or removes this link. */
+  change?: "added" | "removed";
 }
 
 export interface GraphData {

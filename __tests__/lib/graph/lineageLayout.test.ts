@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildGraphView, type SiblingEntry } from "@/lib/graph/lineage";
-import { focusViewport, layoutLineage, type Rect } from "@/lib/graph/lineageLayout";
+import { fitViewport, focusViewport, layoutLineage, type Rect } from "@/lib/graph/lineageLayout";
 import type { GraphData, OntologyGraphEdge, OntologyGraphNode } from "@/lib/graph/types";
 
 const node = (id: string, extra: Partial<OntologyGraphNode> = {}): OntologyGraphNode => ({ id, label: id, nodeType: "class", ...extra });
@@ -146,5 +146,43 @@ describe("focusViewport", () => {
     expect(view.x + (bounds.x + bounds.width) * view.zoom).toBeLessThanOrEqual(1600);
     expect(view.y + bounds.y * view.zoom).toBeGreaterThanOrEqual(0);
     expect(view.y + (bounds.y + bounds.height) * view.zoom).toBeLessThanOrEqual(1100);
+  });
+});
+
+describe("fitViewport", () => {
+  const layout = lay();
+  const framed = (width: number, height: number) => {
+    const view = fitViewport(layout, { width, height });
+    const { bounds } = layout;
+    return {
+      view,
+      left: view.x + bounds.x * view.zoom, right: view.x + (bounds.x + bounds.width) * view.zoom,
+      top: view.y + bounds.y * view.zoom, bottom: view.y + (bounds.y + bounds.height) * view.zoom,
+    };
+  };
+
+  it("keeps every node inside a panel too short for the focus-centred view", () => {
+    for (const [width, height] of [[688, 544], [528, 283], [412, 333]]) {
+      const { left, right, top, bottom, view } = framed(width, height);
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(right).toBeLessThanOrEqual(width);
+      expect(bottom).toBeLessThanOrEqual(height);
+      expect(view.zoom).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("centres the graph and never zooms past full size", () => {
+    const { left, right, top, bottom, view } = framed(5000, 4000);
+    expect(view.zoom).toBe(1);
+    expect(left).toBeCloseTo(5000 - right);
+    expect(top).toBeCloseTo(4000 - bottom);
+  });
+
+  it("falls back to the focus-centred view when the whole graph would be illegible", () => {
+    const view = fitViewport(layout, { width: 120, height: 90 });
+    const focus = layout.nodes.get("Dog")!;
+    expect(view.zoom).toBe(0.25);
+    expect(view.x + (focus.x + focus.width / 2) * view.zoom).toBeCloseTo(60);
   });
 });

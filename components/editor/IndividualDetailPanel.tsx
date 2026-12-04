@@ -1,5 +1,7 @@
 "use client";
 
+import { useReviewMode } from "@/components/review/ReviewModeProvider";
+import { ALT_LABEL, ReviewDetailFallback, ReviewEntityDetail, type EntityReviewDetail } from "@/components/review/ReviewEntityDetail";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import {
   Info,
@@ -59,7 +61,22 @@ interface IndividualDetailPanelProps {
   labelHints?: Record<string, string>;
 }
 
-export function IndividualDetailPanel({
+export function IndividualDetailPanel(props: IndividualDetailPanelProps) {
+  const review = useReviewMode();
+  if (!review || !props.individualIri) return <IndividualDetailContent {...props} />;
+  return (
+    <ReviewEntityDetail iri={props.individualIri} kind="individual" branch={props.branch} review={review}
+      source={{ content: props.sourceContent, accessToken: props.accessToken }}>
+      {(detail) => (
+        <IndividualDetailContent {...props} branch={detail.branch} sourceContent={detail.sourceContent ?? ""} reviewDetail={detail}
+          canEdit={false}
+          onNavigateToEntity={props.onNavigateToEntity && ((iri) => review.guard(() => props.onNavigateToEntity?.(iri)))} />
+      )}
+    </ReviewEntityDetail>
+  );
+}
+
+function IndividualDetailContent({
   projectId,
   individualIri,
   sourceContent,
@@ -71,7 +88,8 @@ export function IndividualDetailPanel({
   onCopyIri,
   accessToken,
   labelHints,
-}: IndividualDetailPanelProps) {
+  reviewDetail,
+}: IndividualDetailPanelProps & { reviewDetail?: EntityReviewDetail }) {
   const detail = useMemo((): ParsedIndividualDetail | null => {
     if (!individualIri || !sourceContent) return null;
     return extractIndividualDetail(sourceContent, individualIri);
@@ -384,6 +402,14 @@ export function IndividualDetailPanel({
     );
   }
 
+  if (reviewDetail && !detail) {
+    return (
+      <ReviewDetailFallback detail={reviewDetail} iri={individualIri}>
+        {reviewDetail.sourceError && <p role="alert" className="text-sm">Could not load ontology source for this revision.</p>}
+      </ReviewDetailFallback>
+    );
+  }
+
   if (!sourceContent) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -443,6 +469,7 @@ export function IndividualDetailPanel({
             </div>
           </div>
         </div>
+        {reviewDetail?.rows("header")}
       </div>
 
       {/* Auto-save affordance bar — pinned edit toolbar */}
@@ -459,6 +486,7 @@ export function IndividualDetailPanel({
 
       <div className="flex-1 overflow-y-auto">
         <div className="p-4 space-y-3">
+          {reviewDetail?.status}
           {/* Labels */}
           {isEditing ? (
             <Section title="Label(s)" icon={<Tag className="h-4 w-4" />}>
@@ -474,15 +502,16 @@ export function IndividualDetailPanel({
                 ))}
               </div>
             </Section>
-          ) : detail.labels.length > 0 ? (
+          ) : (detail.labels.length > 0 || reviewDetail?.has(LABEL_IRI)) ? (
             <Section title="Label(s)" icon={<Tag className="h-4 w-4" />}>
               <div className="space-y-1">
-                {detail.labels.map((l, i) => (
+                {(reviewDetail?.literals(LABEL_IRI, detail.labels) ?? detail.labels).map((l, i) => (
                   <div key={i} className="flex items-center gap-2">
                     <span className="text-sm text-slate-700 dark:text-slate-300">{l.value}</span>
                   </div>
                 ))}
               </div>
+              {reviewDetail?.rows(LABEL_IRI)}
             </Section>
           ) : null}
 
@@ -498,14 +527,15 @@ export function IndividualDetailPanel({
                 ))}
               </div>
             </Section>
-          ) : detail.definitions.length > 0 ? (
+          ) : (detail.definitions.length > 0 || reviewDetail?.has(DEFINITION_IRI)) ? (
             <Section title="Definition" icon={<Lightbulb className="h-4 w-4" />}>
-              <div className="space-y-1">{detail.definitions.map((d, i) => (
+              <div className="space-y-1">{(reviewDetail?.literals(DEFINITION_IRI, detail.definitions) ?? detail.definitions).map((d, i) => (
                 <div key={i} className="flex items-center gap-2">
                   {d.lang && <LanguageFlag lang={d.lang} />}
                   <span className="text-sm text-slate-700 dark:text-slate-300">{d.value}</span>
                 </div>
               ))}</div>
+              {reviewDetail?.rows(DEFINITION_IRI)}
             </Section>
           ) : null}
 
@@ -521,19 +551,20 @@ export function IndividualDetailPanel({
                 ))}
               </div>
             </Section>
-          ) : detail.comments.length > 0 ? (
+          ) : (detail.comments.length > 0 || reviewDetail?.has(COMMENT_IRI)) ? (
             <Section title="Comment(s)" icon={<MessageSquare className="h-4 w-4" />}>
-              <div className="space-y-1">{detail.comments.map((c, i) => (
+              <div className="space-y-1">{(reviewDetail?.literals(COMMENT_IRI, detail.comments) ?? detail.comments).map((c, i) => (
                 <div key={i} className="flex items-center gap-2">
                   {c.lang && <LanguageFlag lang={c.lang} />}
                   <span className="text-sm text-slate-700 dark:text-slate-300">{c.value}</span>
                 </div>
               ))}</div>
+              {reviewDetail?.rows(COMMENT_IRI)}
             </Section>
           ) : null}
 
           {/* Types */}
-          {(isEditing || detail.typeIris.length > 0) && (
+          {(isEditing || detail.typeIris.length > 0 || reviewDetail?.has("types")) && (
             <Section title="Type(s)" icon={<Layers className="h-4 w-4" />}>
               {isEditing ? (
                 <IriList
@@ -546,13 +577,14 @@ export function IndividualDetailPanel({
                   resolvedLabels={resolvedLabels}
                 />
               ) : (
-                <IriLinks iris={detail.typeIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+                <IriLinks iris={reviewDetail?.iris("types", detail.typeIris) ?? detail.typeIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
               )}
+              {reviewDetail?.rows("types")}
             </Section>
           )}
 
           {/* Same As */}
-          {(isEditing || detail.sameAsIris.length > 0) && (
+          {(isEditing || detail.sameAsIris.length > 0 || reviewDetail?.has("sameAs")) && (
             <Section title="Same As" icon={<Equal className="h-4 w-4" />}>
               {isEditing ? (
                 <IriList
@@ -565,13 +597,14 @@ export function IndividualDetailPanel({
                   resolvedLabels={resolvedLabels}
                 />
               ) : (
-                <IriLinks iris={detail.sameAsIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+                <IriLinks iris={reviewDetail?.iris("sameAs", detail.sameAsIris) ?? detail.sameAsIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
               )}
+              {reviewDetail?.rows("sameAs")}
             </Section>
           )}
 
           {/* Different From */}
-          {(isEditing || detail.differentFromIris.length > 0) && (
+          {(isEditing || detail.differentFromIris.length > 0 || reviewDetail?.has("differentFrom")) && (
             <Section title="Different From" icon={<Ban className="h-4 w-4" />}>
               {isEditing ? (
                 <IriList
@@ -584,8 +617,9 @@ export function IndividualDetailPanel({
                   resolvedLabels={resolvedLabels}
                 />
               ) : (
-                <IriLinks iris={detail.differentFromIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+                <IriLinks iris={reviewDetail?.iris("differentFrom", detail.differentFromIris) ?? detail.differentFromIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
               )}
+              {reviewDetail?.rows("differentFrom")}
             </Section>
           )}
 
@@ -605,7 +639,7 @@ export function IndividualDetailPanel({
               />
             </Section>
           )}
-          {!isEditing && detail.objectPropertyAssertions.length > 0 && (
+          {!isEditing && (detail.objectPropertyAssertions.length > 0 || reviewDetail?.has("objectProperties")) && (
             <div className="space-y-1">
               <div className="flex gap-4 max-md:flex-col max-md:gap-1">
                 <div className="w-40 shrink-0 max-md:w-full flex items-start gap-1.5 pt-1">
@@ -613,7 +647,8 @@ export function IndividualDetailPanel({
                   <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Object Properties</span>
                 </div>
               </div>
-              {detail.objectPropertyAssertions.map((a, idx) => (
+              {detail.objectPropertyAssertions.filter((a) => !reviewDetail || !a.targetIri
+                || reviewDetail.iris("objectProperties", [a.targetIri], a.propertyIri).length > 0).map((a, idx) => (
                 <div key={idx} className="flex gap-4 max-md:flex-col max-md:gap-1">
                   <div className="w-40 shrink-0 max-md:w-full flex items-center">
                     <span className="rounded-sm bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300" title={a.propertyIri}>
@@ -633,6 +668,7 @@ export function IndividualDetailPanel({
                   </div>
                 </div>
               ))}
+              {reviewDetail?.rows("objectProperties")}
             </div>
           )}
 
@@ -652,7 +688,7 @@ export function IndividualDetailPanel({
               />
             </Section>
           )}
-          {!isEditing && detail.dataPropertyAssertions.length > 0 && (
+          {!isEditing && (detail.dataPropertyAssertions.length > 0 || reviewDetail?.has("dataProperties")) && (
             <div className="space-y-1">
               <div className="flex gap-4 max-md:flex-col max-md:gap-1">
                 <div className="w-40 shrink-0 max-md:w-full flex items-start gap-1.5 pt-1">
@@ -660,7 +696,8 @@ export function IndividualDetailPanel({
                   <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Data Properties</span>
                 </div>
               </div>
-              {detail.dataPropertyAssertions.map((a, idx) => (
+              {detail.dataPropertyAssertions.filter((a) => !reviewDetail || a.value === undefined
+                || reviewDetail.iris("dataProperties", [a.value], a.propertyIri).length > 0).map((a, idx) => (
                 <div key={idx} className="flex gap-4 max-md:flex-col max-md:gap-1">
                   <div className="w-40 shrink-0 max-md:w-full flex items-center">
                     <span className="rounded-sm bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300" title={a.propertyIri}>
@@ -676,6 +713,7 @@ export function IndividualDetailPanel({
                   </div>
                 </div>
               ))}
+              {reviewDetail?.rows("dataProperties")}
             </div>
           )}
 
@@ -711,7 +749,7 @@ export function IndividualDetailPanel({
                 />
               </div>
             </Section>
-          ) : detail.annotations.length > 0 ? (
+          ) : (detail.annotations.length > 0 || !!reviewDetail?.annotationIris.length || reviewDetail?.has("annotations")) ? (
             <div className="space-y-1">
               <div className="flex gap-4 max-md:flex-col max-md:gap-1">
                 <div className="w-40 shrink-0 max-md:w-full flex items-start gap-1.5 pt-1">
@@ -719,38 +757,56 @@ export function IndividualDetailPanel({
                   <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Annotations</span>
                 </div>
               </div>
-              {detail.annotations.flatMap((ann) =>
-                ann.values.map((v, vi) => {
-                  const { displayLabel: propLabel, curie } = getAnnotationPropertyInfo(ann.property_iri);
-                  const effectiveLabel = resolvedLabels[ann.property_iri] || propLabel;
-                  return (
-                    <div key={`${ann.property_iri}-${vi}`} className="flex gap-4 max-md:flex-col max-md:gap-1">
-                      <div className="w-40 shrink-0 max-md:w-full flex items-center">
-                        <span className="rounded-sm bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300" title={curie}>{effectiveLabel}</span>
+              {detail.annotations.map((ann) => (
+                <div key={ann.property_iri} className="space-y-1">
+                  {reviewDetail?.has(ann.property_iri) && (
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      {ann.property_iri === ALT_LABEL ? "Synonyms" : (resolvedLabels[ann.property_iri] || getAnnotationPropertyInfo(ann.property_iri).displayLabel)}
+                    </p>
+                  )}
+                  {(reviewDetail?.literals(ann.property_iri, ann.values) ?? ann.values).map((v, vi) => {
+                    const { displayLabel: propLabel, curie } = getAnnotationPropertyInfo(ann.property_iri);
+                    const effectiveLabel = reviewDetail && ann.property_iri === ALT_LABEL ? "Synonyms" : resolvedLabels[ann.property_iri] || propLabel;
+                    return (
+                      <div key={`${ann.property_iri}-${vi}`} className="flex gap-4 max-md:flex-col max-md:gap-1">
+                        <div className="w-40 shrink-0 max-md:w-full flex items-center">
+                          <span className="rounded-sm bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300" title={curie}>{effectiveLabel}</span>
+                        </div>
+                        <div className="min-w-0 flex-1 flex items-center gap-2">
+                          {v.lang && <LanguageFlag lang={v.lang} />}
+                          <span className="text-sm text-slate-700 dark:text-slate-300">{v.value}</span>
+                        </div>
                       </div>
-                      <div className="min-w-0 flex-1 flex items-center gap-2">
-                        {v.lang && <LanguageFlag lang={v.lang} />}
-                        <span className="text-sm text-slate-700 dark:text-slate-300">{v.value}</span>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
+                    );
+                  })}
+                  {reviewDetail?.rows(ann.property_iri)}
+                </div>
+              ))}
+              {reviewDetail?.annotationIris.filter((iri) => !detail.annotations.some((ann) => ann.property_iri === iri)).map((iri) => (
+                <div key={iri}>
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {iri === ALT_LABEL ? "Synonyms" : getAnnotationPropertyInfo(iri).displayLabel}
+                  </p>
+                  {reviewDetail.rows(iri)}
+                </div>
+              ))}
+              {reviewDetail?.rows("annotations")}
             </div>
           ) : null}
 
           {/* Relationships */}
-          {(isEditing || detail.seeAlsoIris.length > 0 || detail.isDefinedByIris.length > 0) && (
+          {(isEditing || detail.seeAlsoIris.length > 0 || detail.isDefinedByIris.length > 0 || reviewDetail?.has("relationships")) && (
             <Section title="Relationships" icon={<Link2 className="h-4 w-4" />}>
               <RelationshipSection
                 groups={isEditing ? editRelationships : [
-                  ...(detail.seeAlsoIris.length > 0 ? [{ property_iri: SEE_ALSO_IRI, property_label: "See Also", targets: detail.seeAlsoIris.map((iri) => ({ iri, label: resolvedLabels?.[iri] || getLocalName(iri) })) }] : []),
-                  ...(detail.isDefinedByIris.length > 0 ? [{ property_iri: "http://www.w3.org/2000/01/rdf-schema#isDefinedBy", property_label: "Defined By", targets: detail.isDefinedByIris.map((iri) => ({ iri, label: resolvedLabels?.[iri] || getLocalName(iri) })) }] : []),
+                  ...(detail.seeAlsoIris.length > 0 ? [{ property_iri: SEE_ALSO_IRI, property_label: "See Also", targets: (reviewDetail?.iris("relationships", detail.seeAlsoIris, SEE_ALSO_IRI) ?? detail.seeAlsoIris).map((iri) => ({ iri, label: resolvedLabels?.[iri] || getLocalName(iri) })) }] : []),
+                  ...(detail.isDefinedByIris.length > 0 ? [{ property_iri: "http://www.w3.org/2000/01/rdf-schema#isDefinedBy", property_label: "Defined By", targets: (reviewDetail?.iris("relationships", detail.isDefinedByIris, "http://www.w3.org/2000/01/rdf-schema#isDefinedBy") ?? detail.isDefinedByIris).map((iri) => ({ iri, label: resolvedLabels?.[iri] || getLocalName(iri) })) }] : []),
                 ]} isEditing={isEditing}
                 projectId={projectId} accessToken={accessToken} branch={branch}
                 onAddTarget={addRelationshipTarget} onRemoveTarget={removeRelationshipTarget}
                 onChangeProperty={changeRelationshipProperty} onAddGroup={addRelationshipGroup}
                 onNavigateToClass={onNavigateToEntity} onSaveNeeded={() => triggerSave()} />
+              {reviewDetail?.rows("relationships")}
             </Section>
           )}
         </div>

@@ -1,5 +1,7 @@
 "use client";
 
+import { useReviewMode } from "@/components/review/ReviewModeProvider";
+import { ALT_LABEL, ReviewDetailFallback, ReviewEntityDetail, type EntityReviewDetail } from "@/components/review/ReviewEntityDetail";
 import { useState, useEffect, useCallback, useMemo, useRef, useId, type ReactNode } from "react";
 import {
   ExternalLink,
@@ -134,7 +136,22 @@ interface ClassDetailPanelProps {
   restoreHiddenTreeFocus?: () => boolean;
 }
 
-export function ClassDetailPanel({
+export function ClassDetailPanel(props: ClassDetailPanelProps) {
+  const review = useReviewMode();
+  if (!review || !props.classIri) return <ClassDetailContent {...props} />;
+  return (
+    <ReviewEntityDetail iri={props.classIri} kind="class" branch={props.branch} review={review}>
+      {(detail) => (
+        <ClassDetailContent {...props} branch={detail.branch} reviewDetail={detail}
+          canEdit={false} canUseLLM={false} canPropose={false} showSignInToEdit={false}
+          headerActions={undefined} onNavigateToSource={undefined}
+          onNavigateToClass={props.onNavigateToClass && ((iri) => review.guard(() => props.onNavigateToClass?.(iri)))} />
+      )}
+    </ReviewEntityDetail>
+  );
+}
+
+function ClassDetailContent({
   projectId,
   classIri,
   accessToken,
@@ -163,7 +180,8 @@ export function ClassDetailPanel({
   autoSuggestOnMount,
   onAutoSuggestConsumed,
   restoreHiddenTreeFocus,
-}: ClassDetailPanelProps) {
+  reviewDetail,
+}: ClassDetailPanelProps & { reviewDetail?: EntityReviewDetail }) {
   const labelId = useId();
   const [batchSize, setBatchSize] = useState(5);
   const [requestVersions, setRequestVersions] = useState({ children: 0, siblings: 0 });
@@ -171,6 +189,7 @@ export function ClassDetailPanel({
   const siblingTrigger = useRef<HTMLButtonElement>(null);
   const treeRequests = useRef({ children: false, siblings: false });
   const detailKey = JSON.stringify([projectId, branch, classIri]);
+  const reviewRevision = reviewDetail?.revision;
   const [detailResult, setDetailResult] = useState<{ key: string; detail: OWLClassDetail } | null>(null);
   const classDetail = detailResult?.key === detailKey ? detailResult.detail : null;
   const [classIssues, setClassIssues] = useState<LintIssue[]>([]);
@@ -460,7 +479,7 @@ export function ClassDetailPanel({
     return () => {
       cancelled = true;
     };
-  }, [projectId, classIri, accessToken, branch, detailKey, selectedNodeFallback, refreshKey]);
+  }, [projectId, classIri, accessToken, branch, detailKey, selectedNodeFallback, refreshKey, reviewRevision]);
 
   // Resolve labels for relationship target IRIs
   useEffect(() => {
@@ -931,12 +950,16 @@ export function ClassDetailPanel({
   // A saved suggestion refreshes the class. Keep the current review mounted
   // so its progress, confirmation and requester focus survive that refresh.
   const reviewingBatch = classDetail && (childrenSuggestions.hasBatch || siblingsSuggestions.hasBatch);
-  if (isLoading && !reviewingBatch) {
+  if (isLoading && !reviewingBatch && !reviewDetail) {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-200 border-t-primary-600" />
       </div>
     );
+  }
+
+  if (reviewDetail && !classDetail) {
+    return <ReviewDetailFallback detail={reviewDetail} iri={classIri}>{error && <p role="alert" className="text-sm">{error}</p>}</ReviewDetailFallback>;
   }
 
   if (error) {
@@ -1087,6 +1110,7 @@ export function ClassDetailPanel({
             </div>
           </div>
         </div>
+        {reviewDetail?.rows("header")}
       </div>
 
       {/* ═══ AUTO-SAVE AFFORDANCE BAR — pinned edit toolbar ═══ */}
@@ -1105,18 +1129,19 @@ export function ClassDetailPanel({
 
         {/* Content */}
         <div className="p-4 space-y-3">
+          {reviewDetail?.status}
           {translationItems.some((item) => item.state === "pending") && (
             <div role="status" className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
               <Clock className="h-3.5 w-3.5" />
               Translations pending for this entity
             </div>
           )}
-          {translationState.translateError && failedTranslation && (
+          {!reviewDetail && translationState.translateError && failedTranslation && (
             <p role="alert" className="text-xs text-red-600">
               {getTranslationErrorMessage(translationState.translateError, "Translation failed.")} <button className="underline" onClick={() => void requestFieldTranslation(failedTranslation, failedTranslation === "skos:definition" ? "definition" : "example")}>Retry</button>
             </p>
           )}
-          {translationState.pendingNotice && (
+          {!reviewDetail && translationState.pendingNotice && (
             <p role="alert" className="text-xs text-amber-700">
               {translationState.pendingNotice}{requestedTranslation && <> <button className="underline" onClick={() => void requestFieldTranslation(requestedTranslation, requestedTranslation === "skos:definition" ? "definition" : "example")}>Retry</button></>}
             </p>
@@ -1183,16 +1208,17 @@ export function ClassDetailPanel({
                 })}
               </div>
             </Section>
-          ) : classDetail.labels.length > 0 ? (
+          ) : (classDetail.labels.length > 0 || reviewDetail?.has(LABEL_IRI)) ? (
             <Section title="Primary Label" tooltip="rdfs:label" icon={<Tag className="h-4 w-4" />}>
               <div className="space-y-1">
-                {classDetail.labels.map((label, index) => (
+                {(reviewDetail?.literals(LABEL_IRI, classDetail.labels) ?? classDetail.labels).map((label, index) => (
                   <div key={index} className="flex items-center gap-2">
                     {label.lang && <LanguageFlag lang={label.lang} />}
                     <span className="text-sm text-slate-700 dark:text-slate-300">{label.value}</span>
                     <TranslationStateBadge item={translationItemFor("rdfs:label", label)} />
                   </div>
                 ))}
+                {reviewDetail?.rows(LABEL_IRI)}
                 {provisionalOnly("rdfs:label", classDetail.labels).map((item) => (
                   <ProvisionalTranslationValue key={`${item.language}:${item.value}`} item={item} />
                 ))}
@@ -1244,7 +1270,8 @@ export function ClassDetailPanel({
               );
             }
 
-            if (defAnnotation && defAnnotation.values.length > 0) {
+            const definitions = defAnnotation?.values ?? [];
+            if (definitions.length || reviewDetail?.has(DEFINITION_IRI)) {
               return (
                 <Section
                   title="Definition"
@@ -1252,20 +1279,21 @@ export function ClassDetailPanel({
                   icon={<BookOpen className="h-4 w-4" />}
                   headerActions={canUseLLM ? (
                     <span className="flex flex-wrap items-center gap-1 max-md:justify-end">
-                      {fieldTranslationAction("skos:definition", "Definition", defAnnotation.values.some((value) => value.value.trim()))}
+                      {fieldTranslationAction("skos:definition", "Definition", definitions.some((value) => value.value.trim()))}
                       <SuggestImprovementsButton onRequest={annotationsSuggestions.request} isLoading={annotationsSuggestions.isLoading} disabled={!classIri} />
                     </span>
                   ) : undefined}
                 >
                   <div className="space-y-1">
-                    {defAnnotation.values.map((val, vIndex) => (
+                    {(reviewDetail?.literals(DEFINITION_IRI, definitions) ?? definitions).map((val, vIndex) => (
                       <div key={vIndex} className="flex items-start gap-2">
                         {val.lang && <LanguageFlag lang={val.lang} />}
                         <span className="text-sm text-slate-700 dark:text-slate-300">{val.value}</span>
                         <TranslationStateBadge item={translationItemFor("skos:definition", val)} />
                       </div>
                     ))}
-                    {provisionalOnly("skos:definition", defAnnotation.values).map((item) => (
+                    {reviewDetail?.rows(DEFINITION_IRI)}
+                    {provisionalOnly("skos:definition", definitions).map((item) => (
                       <ProvisionalTranslationValue key={`${item.language}:${item.value}`} item={item} />
                     ))}
                   </div>
@@ -1321,15 +1349,16 @@ export function ClassDetailPanel({
                 })}
               </div>
             </Section>
-          ) : classDetail.comments.length > 0 ? (
+          ) : (classDetail.comments.length > 0 || reviewDetail?.has(COMMENT_IRI)) ? (
             <Section title="Comment(s)" tooltip="rdfs:comment" icon={<MessageSquare className="h-4 w-4" />}>
               <div className="space-y-1">
-                {classDetail.comments.map((comment, index) => (
+                {(reviewDetail?.literals(COMMENT_IRI, classDetail.comments) ?? classDetail.comments).map((comment, index) => (
                   <div key={index} className="flex items-start gap-2">
                     {comment.lang && <LanguageFlag lang={comment.lang} />}
                     <span className="text-sm text-slate-700 dark:text-slate-300">{comment.value}</span>
                   </div>
                 ))}
+                {reviewDetail?.rows(COMMENT_IRI)}
               </div>
             </Section>
           ) : null}
@@ -1339,9 +1368,11 @@ export function ClassDetailPanel({
             const annotationGroups = (isEditing ? editAnnotations : classDetail.annotations || [])
               .filter((a) => a.property_iri !== DEFINITION_IRI && !RELATIONSHIP_PROPERTY_IRIS.has(a.property_iri) && a.values.length > 0);
 
+            const existingProperties = new Set(annotationGroups.map(({ property_iri }) => property_iri));
+            const removedProperties = reviewDetail?.annotationIris.filter((iri) => !existingProperties.has(iri)) ?? [];
             return (
               <>
-                {annotationGroups.map((annotation) => {
+                {[...annotationGroups, ...removedProperties.map((property_iri) => ({ property_iri, values: [] }))].map((annotation) => {
                   const propInfo = getAnnotationPropertyInfo(annotation.property_iri);
                   const icon = getAnnotationIcon(annotation.property_iri);
 
@@ -1374,7 +1405,7 @@ export function ClassDetailPanel({
                   return (
                     <Section
                       key={annotation.property_iri}
-                      title={propInfo.displayLabel}
+                      title={reviewDetail && annotation.property_iri === ALT_LABEL ? "Synonyms" : propInfo.displayLabel}
                       tooltip={propInfo.curie}
                       icon={icon}
                       headerActions={annotation.property_iri === "http://www.w3.org/2004/02/skos/core#example"
@@ -1382,13 +1413,14 @@ export function ClassDetailPanel({
                         : undefined}
                     >
                       <div className="space-y-1">
-                        {annotation.values.map((val, vIdx) => (
+                        {(reviewDetail?.literals(annotation.property_iri, annotation.values) ?? annotation.values).map((val, vIdx) => (
                           <div key={vIdx} className="flex items-center gap-2">
                             {val.lang && <LanguageFlag lang={val.lang} />}
                             <span className="text-sm text-slate-700 dark:text-slate-300">{val.value}</span>
                             <TranslationStateBadge item={translationItemFor(propInfo.curie, val)} />
                           </div>
                         ))}
+                        {reviewDetail?.rows(annotation.property_iri)}
                         {provisionalOnly(propInfo.curie, annotation.values).map((item) => (
                           <ProvisionalTranslationValue key={`${item.language}:${item.value}`} item={item} />
                         ))}
@@ -1495,7 +1527,7 @@ export function ClassDetailPanel({
               </div>
               {renderSuggestionSlot(parentsSuggestions)}
             </Section>
-          ) : classDetail.parent_iris.length > 0 ? (
+          ) : (classDetail.parent_iris.length > 0 || reviewDetail?.has("parents")) ? (
             <Section
               title="Parent(s)"
               tooltip="rdfs:subClassOf"
@@ -1505,7 +1537,7 @@ export function ClassDetailPanel({
               ) : undefined}
             >
               <div className="space-y-1">
-                {classDetail.parent_iris.map((parentIri) => (
+                {(reviewDetail?.iris("parents", classDetail.parent_iris) ?? classDetail.parent_iris).map((parentIri) => (
                   <IriLink
                     key={parentIri}
                     iri={parentIri}
@@ -1513,6 +1545,7 @@ export function ClassDetailPanel({
                     onClick={onNavigateToClass}
                   />
                 ))}
+                {reviewDetail?.rows("parents")}
               </div>
               {renderSuggestionSlot(parentsSuggestions)}
             </Section>
@@ -1530,13 +1563,15 @@ export function ClassDetailPanel({
                       property_iri: a.property_iri,
                       property_label: propInfo.displayLabel,
                       targets: a.values
-                        .filter((v) => v.value.trim())
-                        .map((v) => ({ iri: v.value, label: resolvedTargetLabels[v.value] || getLocalName(v.value) })),
+                        .map((v) => v.value)
+                        .filter((value) => value.trim())
+                        .filter((value) => !reviewDetail || reviewDetail.iris("relationships", [value], a.property_iri).length > 0)
+                        .map((iri) => ({ iri, label: resolvedTargetLabels[iri] || getLocalName(iri) })),
                     };
                   });
 
             const hasRelationships = readRelationships.some((g) => g.targets.length > 0);
-            if (!isEditing && !hasRelationships) return null;
+            if (!isEditing && !hasRelationships && !reviewDetail?.has("relationships")) return null;
 
             return (
               <Section
@@ -1559,6 +1594,7 @@ export function ClassDetailPanel({
                   onNavigateToClass={onNavigateToClass}
                   onSaveNeeded={() => triggerSave()}
                 />
+                {reviewDetail?.rows("relationships")}
                 {renderSuggestionSlot(edgesSuggestions)}
               </Section>
             );
@@ -1666,23 +1702,25 @@ export function ClassDetailPanel({
           />
 
           {/* Equivalent Classes (read-only) */}
-          {classDetail.equivalent_iris && classDetail.equivalent_iris.length > 0 && (
+          {(!!classDetail.equivalent_iris?.length || reviewDetail?.has("equivalent")) && (
             <Section title="Equivalent Classes" tooltip="owl:equivalentClass" icon={<Equal className="h-4 w-4" />}>
               <div className="space-y-1">
-                {classDetail.equivalent_iris.map((iri) => (
+                {(reviewDetail?.iris("equivalent", classDetail.equivalent_iris ?? []) ?? classDetail.equivalent_iris ?? []).map((iri) => (
                   <IriLink key={iri} iri={iri} onClick={onNavigateToClass} />
                 ))}
+                {reviewDetail?.rows("equivalent")}
               </div>
             </Section>
           )}
 
           {/* Disjoint Classes (read-only) */}
-          {classDetail.disjoint_iris && classDetail.disjoint_iris.length > 0 && (
+          {(!!classDetail.disjoint_iris?.length || reviewDetail?.has("disjoint")) && (
             <Section title="Disjoint With" tooltip="owl:disjointWith" icon={<Ban className="h-4 w-4" />}>
               <div className="space-y-1">
-                {classDetail.disjoint_iris.map((iri) => (
+                {(reviewDetail?.iris("disjoint", classDetail.disjoint_iris ?? []) ?? classDetail.disjoint_iris ?? []).map((iri) => (
                   <IriLink key={iri} iri={iri} onClick={onNavigateToClass} />
                 ))}
+                {reviewDetail?.rows("disjoint")}
               </div>
             </Section>
           )}

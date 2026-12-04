@@ -321,3 +321,28 @@ export function focusViewport(
   const zoom = Math.min(maxZoom, Math.max(minZoom, fit));
   return { x: container.width / 2 - fx * zoom, y: container.height / 2 - fy * zoom, zoom };
 }
+
+/**
+ * Frame the whole graph: every node inside the container, the graph centred.
+ * Review uses this, where the reviewer must see each mark around the class at
+ * once. A graph too large to stay legible falls back to the focus-centred view.
+ */
+export function fitViewport(
+  layout: Pick<LineageLayout, "nodes" | "bounds" | "focusId">,
+  container: { width: number; height: number },
+  { padding = 24, minZoom = 0.25, maxZoom = 1 } = {},
+): Viewport {
+  const { bounds } = layout;
+  if (!layout.nodes.size || bounds.width <= 0 || bounds.height <= 0) return focusViewport(layout, container, { padding, maxZoom });
+  const fit = Math.min(
+    (container.width - padding * 2) / bounds.width,
+    (container.height - padding * 2) / bounds.height,
+  );
+  if (!(fit >= minZoom)) return focusViewport(layout, container, { padding, minZoom, maxZoom });
+  const zoom = Math.min(maxZoom, fit);
+  return {
+    x: container.width / 2 - (bounds.x + bounds.width / 2) * zoom,
+    y: container.height / 2 - (bounds.y + bounds.height / 2) * zoom,
+    zoom,
+  };
+}

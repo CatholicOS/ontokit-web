@@ -17,6 +17,8 @@ export interface OntologyEdgeData {
   edgeType: GraphEdgeType;
   /** An object property's name; fixed relationship types name themselves. */
   label?: string;
+  /** Review mode: the draft adds or removes this link. */
+  change?: "added" | "removed";
   /** Path, label box and arrowhead from the lineage layout. */
   geometry?: EdgeGeometry;
 }
@@ -72,6 +74,39 @@ export const EDGE_STYLES: Record<GraphEdgeType, {
   },
 };
 
+/**
+ * Review mode: a link the draft adds or removes takes these over its type's look.
+ * Added is a heavy solid line with a plus sign on its label; removed is a sparse
+ * dotted line with a minus sign and struck-through label. Neither relies on hue.
+ */
+export const EDGE_CHANGE_STYLES: Record<"added" | "removed", {
+  stroke: string;
+  fill: string;
+  text: string;
+  border: string;
+  dash?: string;
+  width: number;
+  name: string;
+}> = {
+  added: {
+    stroke: "stroke-emerald-600! dark:stroke-emerald-400!",
+    fill: "fill-emerald-600 dark:fill-emerald-400",
+    text: "text-emerald-800 dark:text-emerald-200",
+    border: "border-emerald-600 dark:border-emerald-400",
+    width: 3,
+    name: "Added link",
+  },
+  removed: {
+    stroke: "stroke-rose-600! dark:stroke-rose-400!",
+    fill: "fill-rose-600 dark:fill-rose-400",
+    text: "text-rose-800 line-through dark:text-rose-200",
+    border: "border-dashed border-rose-600 dark:border-rose-400",
+    dash: "1 7",
+    width: 2.5,
+    name: "Removed link",
+  },
+};
+
 export const OntologyEdge = memo(function OntologyEdge({
   id,
   sourceX,
@@ -84,9 +119,11 @@ export const OntologyEdge = memo(function OntologyEdge({
 }: OntologyEdgeProps) {
   const [hovered, setHovered] = useState(false);
   const edgeType = data?.edgeType ?? "subClassOf";
-  const style = EDGE_STYLES[edgeType];
+  const change = data?.change;
+  const style = change ? EDGE_CHANGE_STYLES[change] : EDGE_STYLES[edgeType];
+  const width = change ? EDGE_CHANGE_STYLES[change].width : 1.75;
   const geometry = data?.geometry;
-  const text = geometry?.label.text ?? edgeLabel({ edgeType, label: data?.label });
+  const text = geometry?.label.text ?? edgeLabel({ edgeType, label: data?.label, change });
 
   // Without layout geometry (a caller that positions nodes itself), fall back
   // to a plain curve between the handles.
@@ -114,7 +151,7 @@ export const OntologyEdge = memo(function OntologyEdge({
         style={{
           strokeDasharray: style.dash,
           strokeLinecap: "round",
-          strokeWidth: hovered ? 2.75 : 1.75,
+          strokeWidth: hovered ? width + 1 : width,
         }}
       />
       {geometry?.arrow && (
@@ -128,6 +165,7 @@ export const OntologyEdge = memo(function OntologyEdge({
       <EdgeLabelRenderer>
         <div
           data-edge-label={edgeType}
+          data-edge-change={change}
           className={cn(
             "pointer-events-none absolute flex h-[22px] items-center whitespace-nowrap rounded-full border bg-white px-2 text-[12px] font-medium leading-none dark:bg-slate-900",
             style.text,

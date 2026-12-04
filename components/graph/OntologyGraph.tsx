@@ -12,9 +12,14 @@ import {
   type ColorMode,
   type NodeProps,
   type ReactFlowInstance,
+  type Position,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { ArrowDown, ArrowRight, LocateFixed, RotateCcw } from "lucide-react";
+import { useReviewMode, type ReviewModeValue } from "@/components/review/ReviewModeProvider";
+import { useGraphChanges } from "@/lib/hooks/useGraphChanges";
+import { selectReviewGhost } from "@/lib/hooks/useReviewTree";
+import { applyReviewOverlay, reviewStatuses } from "@/lib/graph/reviewOverlay";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useGraphData } from "@/lib/hooks/useGraphData";
@@ -26,10 +31,10 @@ import {
   DEFAULT_GRAPH_VIEW,
   type GraphViewOptions,
 } from "@/lib/graph/lineage";
-import { focusViewport, layoutLineage, type GraphDirection } from "@/lib/graph/lineageLayout";
-import type { GraphEdgeType } from "@/lib/graph/types";
-import { OntologyNode, type OntologyNodeData } from "./OntologyNode";
-import { EDGE_STYLES, OntologyEdge, type OntologyEdgeData } from "./OntologyEdge";
+import { focusViewport, fitViewport, layoutLineage, type GraphDirection } from "@/lib/graph/lineageLayout";
+import type { GraphChange, GraphData, GraphEdgeType, GraphNodeReview } from "@/lib/graph/types";
+import { NODE_CHANGE_STYLES, OntologyNode, type OntologyNodeData } from "./OntologyNode";
+import { EDGE_CHANGE_STYLES, EDGE_STYLES, OntologyEdge, type OntologyEdgeData } from "./OntologyEdge";
 
 interface OntologyGraphProps {
   focusIri: string | null;
@@ -65,10 +70,19 @@ const nodeTypes = { ontology: OntologyNode, band: FocusBand };
 const edgeTypes = { ontology: OntologyEdge };
 const EDGE_ORDER: GraphEdgeType[] = ["subClassOf", "seeAlso", "relation", "equivalentClass", "disjointWith"];
 const BAND_ID = "__focus-band";
+const NODE_CHANGE_ORDER: GraphChange[] = ["added", "removed", "changed", "moved"];
+const EDGE_CHANGE_ORDER = ["added", "removed"] as const;
+// The enum's values, spelled out so the type import stays type-only.
+const HANDLE_BOTTOM = "bottom" as Position;
+const HANDLE_TOP = "top" as Position;
+const NO_STATUSES = new Map<string, GraphNodeReview>();
 
 /** Always-visible key: only the relationships and node kinds on the canvas right now. */
-function GraphKey({ edgeTypes: present, hasRoot, hasUnexplored, hasExternal }: {
+function GraphKey({ edgeTypes: present, nodeChanges = [], edgeChanges = [], hasRoot, hasUnexplored, hasExternal }: {
   edgeTypes: GraphEdgeType[];
+  /** Review mode: the kinds of change on the canvas right now. */
+  nodeChanges?: GraphChange[];
+  edgeChanges?: Array<"added" | "removed">;
   hasRoot: boolean;
   hasUnexplored: boolean;
   hasExternal: boolean;
@@ -87,11 +101,31 @@ function GraphKey({ edgeTypes: present, hasRoot, hasUnexplored, hasExternal }: {
           {type === "relation" ? "Object property" : capitalize(edgeLabel({ edgeType: type }))}
         </span>
       ))}
+      {edgeChanges.map(change => (
+        <span key={change} className="flex items-center gap-1.5">
+          <svg className="h-3 w-7 shrink-0" viewBox="0 0 28 12" aria-hidden="true">
+            <line x1="1" y1="6" x2="27" y2="6" className={EDGE_CHANGE_STYLES[change].stroke} strokeWidth={EDGE_CHANGE_STYLES[change].width} strokeLinecap="round" strokeDasharray={EDGE_CHANGE_STYLES[change].dash} />
+          </svg>
+          {EDGE_CHANGE_STYLES[change].name}
+        </span>
+      ))}
       <KeySwatch className="border border-primary-800 bg-primary-700 dark:border-primary-300" label="Focus" />
+      {nodeChanges.map(change => {
+        const { icon: Icon, word, card, line } = NODE_CHANGE_STYLES[change];
+        return (
+          <span key={change} className="flex items-center gap-1.5">
+            <span aria-hidden="true" className={cn("flex h-3.5 w-5 shrink-0 items-center justify-center rounded-xs", card)} />
+            <Icon aria-hidden="true" className={cn("-ml-0.5 h-3 w-3", line)} />
+            {word} class
+          </span>
+        );
+      })}
       {hasRoot && <KeySwatch className="border border-slate-300 border-t-[3px] border-t-amber-500 bg-white dark:border-slate-600 dark:border-t-amber-400 dark:bg-slate-800" label="Root" />}
       {hasUnexplored && <KeySwatch className="border border-dashed border-slate-400 bg-white dark:border-slate-500 dark:bg-slate-800" label="Not loaded" />}
       {hasExternal && <KeySwatch className="border border-slate-300 bg-slate-100 dark:border-slate-600 dark:bg-slate-900" label="External link" />}
-      <span className="ml-auto hidden text-slate-500 lg:inline dark:text-slate-400">Click a class to refocus</span>
+      <span className="ml-auto hidden text-slate-500 lg:inline dark:text-slate-400">
+        {nodeChanges.length || edgeChanges.length ? "Click a class to see its changes" : "Click a class to refocus"}
+      </span>
     </div>
   );
 }
@@ -150,24 +184,102 @@ function ViewSwitch({ label, count, checked, onChange }: {
   );
 }
 
-export function OntologyGraph({
+interface GraphSource {
+  graphData: GraphData | null;
+  isLoading: boolean;
+  error: string | null;
+  expandNode: (iri: string) => void;
+  resetGraph: () => void;
+  resolvedCount: number;
+}
+
+/** What review mode adds to the panel; absent outside review. */
+interface GraphReviewing {
+  /** Changes on classes the graph read did not carry (siblings come from the tree). */
+  statuses: Map<string, GraphNodeReview>;
+  changesFailed: boolean;
+  retryChanges: () => void;
+  onSiblings: (iris: string[]) => void;
+}
+
+export function OntologyGraph(props: OntologyGraphProps) {
+  const review = useReviewMode();
+  return review ? <ReviewOntologyGraph {...props} review={review} /> : <PlainOntologyGraph {...props} />;
+}
+
+/** Outside review: one graph read, drawn as loaded. */
+function PlainOntologyGraph(props: OntologyGraphProps) {
+  const { focusIri, projectId, accessToken, branch, labelHints } = props;
+  const source = useGraphData({ focusIri, projectId, accessToken, branch, labelHints });
+  return <GraphPanel {...props} source={source} />;
+}
+
+/**
+ * In review the draft's neighbourhood is the graph; the base neighbourhood rides along so
+ * classes and links the draft removes stay on the canvas as ghosts.
+ */
+function ReviewOntologyGraph({ review, ...props }: OntologyGraphProps & { review: ReviewModeValue }) {
+  const { focusIri, projectId, accessToken, labelHints } = props;
+  const { head, base } = review.state;
+  const main = useGraphData({ focusIri, projectId, accessToken, branch: head, labelHints });
+  const baseSide = useGraphData({ focusIri, projectId, accessToken, branch: review.ghostRef, labelHints });
+  const resetMain = main.resetGraph, resetBase = baseSide.resetGraph;
+  const resetGraph = useCallback(() => { resetMain(); resetBase(); }, [resetMain, resetBase]);
+  const bothSettled = (!!main.graphData || !!main.error) && (!!baseSide.graphData || !!baseSide.error);
+  const iris = useMemo(() => (bothSettled
+    ? [...(main.graphData?.nodes ?? []), ...(baseSide.graphData?.nodes ?? [])].map(node => node.id)
+    : []), [bothSettled, main.graphData, baseSide.graphData]);
+  const changes = useGraphChanges(review, iris);
+  const changeItems = changes.data;
+  const graphData = useMemo(() => {
+    if (!focusIri || !bothSettled || (!changeItems && !changes.isError)) return null;
+    return applyReviewOverlay({ head: main.graphData, base: baseSide.graphData, items: changeItems ?? [], focusId: focusIri });
+  }, [focusIri, bothSettled, main.graphData, baseSide.graphData, changeItems, changes.isError]);
+
+  // Siblings come from the tree, not the graph read, so their changes load in a second batch.
+  const [siblingIris, setSiblingIris] = useState<string[]>([]);
+  const siblingChanges = useGraphChanges(review, siblingIris).data;
+  const statuses = useMemo(() => reviewStatuses(siblingChanges ?? []), [siblingChanges]);
+  const refetchChanges = changes.refetch;
+  const reviewing = useMemo<GraphReviewing>(() => ({
+    statuses,
+    changesFailed: changes.isError,
+    retryChanges: () => void refetchChanges(),
+    onSiblings: setSiblingIris,
+  }), [statuses, changes.isError, refetchChanges]);
+
+  return (
+    <GraphPanel
+      {...props}
+      branch={head}
+      key={`${base}\n${head}`}
+      reviewing={reviewing}
+      source={{
+        graphData,
+        isLoading: main.isLoading || baseSide.isLoading,
+        // A class on one side only (added, or removed) has one graph; that is not a failure.
+        error: main.error && baseSide.error ? main.error : null,
+        expandNode: main.expandNode,
+        resetGraph,
+        resolvedCount: main.resolvedCount,
+      }}
+    />
+  );
+}
+
+function GraphPanel({
   focusIri,
   projectId,
   accessToken,
   branch,
   onNavigateToClass,
-  labelHints,
   view: controlledView,
   onViewChange,
-}: OntologyGraphProps) {
-  const { graphData, isLoading, error, expandNode, resetGraph, resolvedCount } =
-    useGraphData({
-      focusIri,
-      projectId,
-      accessToken,
-      branch,
-      labelHints,
-    });
+  source,
+  reviewing,
+}: OntologyGraphProps & { source: GraphSource; reviewing?: GraphReviewing }) {
+  const { graphData, isLoading, error, expandNode, resetGraph, resolvedCount } = source;
+  const siblingStatuses = reviewing?.statuses ?? NO_STATUSES;
 
   const flowRef = useRef<ReactFlowInstance<Node, Edge> | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -199,11 +311,25 @@ export function OntologyGraph({
 
   const parentIris = useMemo(
     () => (graphData && focusIri
-      ? graphData.edges.filter(e => e.edgeType === "subClassOf" && e.source === focusIri).map(e => e.target)
+      ? graphData.edges.filter(e => e.edgeType === "subClassOf" && e.source === focusIri && e.change !== "removed").map(e => e.target)
       : []),
     [graphData, focusIri],
   );
   const siblings = useGraphSiblings({ projectId, parentIris, accessToken, branch });
+  const onSiblings = reviewing?.onSiblings;
+  const siblingKey = siblings.map(entry => entry.id).join("\n");
+  useEffect(() => {
+    onSiblings?.(siblingKey ? siblingKey.split("\n") : []);
+  }, [onSiblings, siblingKey]);
+
+  // A ghost reads from the base ref (KTD13); any other class clears the ghost selection.
+  const navigate = useCallback((iri: string) => {
+    if (reviewing) {
+      const node = graphData?.nodes.find(n => n.id === iri);
+      selectReviewGhost((node?.review ?? siblingStatuses.get(iri))?.change === "removed" ? iri : null);
+    }
+    onNavigateToClass?.(iri);
+  }, [reviewing, graphData, siblingStatuses, onNavigateToClass]);
 
   // Data → view (who is drawn) → layout (where). The review overlay slots in
   // ahead of the view: it only has to return GraphData.
@@ -224,6 +350,13 @@ export function OntologyGraph({
         width: rect.width,
         height: rect.height,
         style: { width: rect.width, height: rect.height },
+        // The layout fixes each card's size, so the handles are stated, not measured. React Flow
+        // drops measured handles whenever a node object is replaced and draws no edge to a node
+        // without them; two quick rebuilds (changes, then sibling marks) could leave it that way.
+        handles: [
+          { type: "target", position: HANDLE_BOTTOM, x: rect.width / 2, y: rect.height, width: 1, height: 1 },
+          { type: "source", position: HANDLE_TOP, x: rect.width / 2, y: 0, width: 1, height: 1 },
+        ],
         zIndex: 1,
         data: {
           label: n.label,
@@ -232,7 +365,8 @@ export function OntologyGraph({
           deprecated: n.deprecated,
           childCount: n.childCount,
           isExpanded: n.isExpanded,
-          onNavigate: onNavigateToClass,
+          review: n.review ?? siblingStatuses.get(n.id),
+          onNavigate: navigate,
           onExpandNode: expandNode,
         } as OntologyNodeData,
       };
@@ -258,21 +392,34 @@ export function OntologyGraph({
       source: e.source,
       target: e.target,
       type: "ontology",
-      data: { edgeType: e.edgeType, label: e.label, geometry: layout.edges.get(e.id) } as OntologyEdgeData,
+      data: { edgeType: e.edgeType, label: e.label, change: e.change, geometry: layout.edges.get(e.id) } as OntologyEdgeData,
     }));
     return { nodes: flowNodes, edges: flowEdges };
-  }, [graphView, layout, onNavigateToClass, expandNode]);
+  }, [graphView, layout, navigate, expandNode, siblingStatuses]);
 
+  const framesWhole = !!reviewing;
   /** Put the focus node dead centre, zoomed to show the whole graph when it fits legibly. */
   const centerFocus = useCallback((duration = 0) => {
     const canvas = canvasRef.current, flow = flowRef.current;
     if (!canvas || !flow || !layout) return;
     const width = canvas.clientWidth || canvas.offsetWidth, height = canvas.clientHeight || canvas.offsetHeight;
-    void flow.setViewport(focusViewport(layout, { width, height }), { duration });
-  }, [layout]);
+    // Review frames every mark around the class; ordinary browsing keeps the focus dead centre.
+    const frame = framesWhole ? fitViewport : focusViewport;
+    void flow.setViewport(frame(layout, { width, height }), { duration });
+  }, [layout, framesWhole]);
 
   useEffect(() => {
     if (flowReady) centerFocus();
+  }, [flowReady, centerFocus]);
+
+  // The canvas changes size when a pane beside it opens (review shows the selected class next to
+  // the graph); keep the focus centred and the graph fitted.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!flowReady || !canvas || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => centerFocus());
+    observer.observe(canvas);
+    return () => observer.disconnect();
   }, [flowReady, centerFocus]);
 
   const toggleDirection = useCallback(() => {
@@ -317,7 +464,9 @@ export function OntologyGraph({
     );
   }
 
-  const presentEdgeTypes = EDGE_ORDER.filter(type => graphView.edges.some(e => e.edgeType === type));
+  const presentEdgeTypes = EDGE_ORDER.filter(type => graphView.edges.some(e => e.edgeType === type && !e.change));
+  const presentNodeChanges = NODE_CHANGE_ORDER.filter(change => graphView.nodes.some(n => (n.review ?? siblingStatuses.get(n.id))?.change === change));
+  const presentEdgeChanges = EDGE_CHANGE_ORDER.filter(change => graphView.edges.some(e => e.change === change));
   const { counts } = graphView;
 
   return (
@@ -369,6 +518,12 @@ export function OntologyGraph({
         className="relative min-h-0 flex-1 bg-slate-50 dark:bg-slate-900"
       >
         <p id={descriptionId} className="sr-only">{describeGraphView(graphView)}</p>
+        {reviewing?.changesFailed && (
+          <p role="alert" className="absolute inset-x-0 top-0 z-10 border-b border-amber-300 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 dark:border-amber-500/50 dark:bg-amber-950 dark:text-amber-100">
+            Could not load the changes for this graph. The classes below show without their change marks.{" "}
+            <button type="button" className="font-medium underline underline-offset-2" onClick={reviewing.retryChanges}>Retry</button>
+          </p>
+        )}
         {isLoading && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/60 dark:bg-slate-900/60">
             <GraphLoading />
@@ -391,7 +546,8 @@ export function OntologyGraph({
           proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-          <Controls showInteractive={false} showFitView={false}>
+          {/* A fitted lineage is widest at its children, so in review the controls sit clear of that row. */}
+          <Controls showInteractive={false} showFitView={false} position={framesWhole ? "top-left" : "bottom-left"}>
             <button
               onClick={() => centerFocus(200)}
               className="react-flow__controls-button"
@@ -401,17 +557,21 @@ export function OntologyGraph({
               <LocateFixed className="h-3 w-3" />
             </button>
           </Controls>
+          {!reviewing && (
           <MiniMap
             pannable
             zoomable
             nodeColor={node => (node.id === BAND_ID ? "transparent" : node.id === focusIri ? "#0369a1" : "#94a3b8")}
             className="bg-slate-100! max-sm:hidden! dark:bg-slate-800!"
           />
+          )}
         </ReactFlow>
       </div>
 
       <GraphKey
         edgeTypes={presentEdgeTypes}
+        nodeChanges={presentNodeChanges}
+        edgeChanges={presentEdgeChanges}
         hasRoot={graphView.nodes.some(n => n.nodeType === "root")}
         hasUnexplored={graphView.nodes.some(n => n.nodeType === "unexplored")}
         hasExternal={graphView.nodes.some(n => n.nodeType === "external")}

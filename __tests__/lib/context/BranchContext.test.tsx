@@ -130,6 +130,21 @@ describe("BranchContext", () => {
   });
 
   describe("switchBranch", () => {
+    it("moves without saving the branch when asked not to persist", async () => {
+      const { result } = renderHook(() => useBranch(), { wrapper: createWrapper({ projectId: "p1", accessToken: "tok" }) });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      mockedSavePreference.mockClear();
+      sessionStorage.removeItem("ontokit:branch:p1");
+
+      await act(async () => {
+        await result.current.switchBranch("feature-1", { persist: false });
+      });
+
+      expect(result.current.currentBranch).toBe("feature-1");
+      expect(mockedSavePreference).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem("ontokit:branch:p1")).toBeNull();
+    });
+
     it("switches to an existing branch", async () => {
       const wrapper = createWrapper({ projectId: "p1", accessToken: "tok" });
       const { result } = renderHook(() => useBranch(), { wrapper });

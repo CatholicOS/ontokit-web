@@ -11,6 +11,9 @@ import { NoOntologyFileEmptyState } from "@/components/projects/NoOntologyFileEm
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { CommitMessageDialog } from "@/components/editor/CommitMessageDialog";
 import { SourceRevisionConflictBanner } from "@/components/editor/SourceRevisionConflictBanner";
+import { ReviewBar } from "@/components/review/ReviewBar";
+import { ReviewModeProvider, type ReviewActions } from "@/components/review/ReviewModeProvider";
+import { readReviewParams, writeReviewParams } from "@/lib/review/reviewUrl";
 import { AddEntityDialog, type NewEntityInfo } from "@/components/editor/AddEntityDialog";
 import { useToast } from "@/lib/context/ToastContext";
 import { ModeSwitcher } from "@/components/editor/ModeSwitcher";
@@ -1190,6 +1193,28 @@ export default function EditorPage() {
     router.replace(qs ? `${pathname}?${qs}` : pathname);
   }, [activeBranch, pathname, router, suggestionSession, resetSourceState, searchParamsString]);
 
+  // --- Review mode (diff review inside the editor) ---
+  const reviewState = useMemo(() => readReviewParams(new URLSearchParams(searchParamsString)), [searchParamsString]);
+  const reviewActive = reviewState.active;
+  const reviewActions = useRef<ReviewActions | null>(null);
+  const [reviewBranch, setReviewBranch] = useState<string>();
+  const [reviewBarHeight, setReviewBarHeight] = useState(0);
+  // The review provider writes the URL itself, so this only points the editor at the branch.
+  const switchBranchForReview = useCallback((branchName: string) => {
+    setActiveBranch(branchName);
+    resetSourceState();
+    // The branch selector follows through `requestedBranch`.
+    setReviewBranch(branchName);
+  }, [resetSourceState]);
+  const navigateForReview = useCallback((iri: string, type?: string) => {
+    entityNavigationRef.current?.(iri, type);
+  }, []);
+  const setReviewView = useCallback((view: "tree" | "graph") => {
+    const next = writeReviewParams(new URLSearchParams(searchParamsString), { view });
+    router.replace(`${pathname}?${next}`, { scroll: false });
+  }, [searchParamsString, router, pathname]);
+  const reviewView = reviewActive ? (reviewState.view === "graph" ? "graph" : "tree") : undefined;
+
   // --- Keyboard shortcuts ---
   const keyboardShortcuts = useMemo((): ShortcutDefinition[] => [
     {
@@ -1199,6 +1224,8 @@ export default function EditorPage() {
       description: "Finish editing the focused field",
       category: "Editing",
       action: () => {
+        // Ordinary editing is off in review; the key still does not reach the browser.
+        if (reviewActive) return;
         // Trigger a blur on active element to flush auto-save drafts
         if (document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
@@ -1213,9 +1240,22 @@ export default function EditorPage() {
       modifiers: { ctrl: true },
       description: "Add new entity",
       category: "Editing",
-      action: () => handleAddEntity(),
+      action: () => { if (!reviewActive) handleAddEntity(); },
       global: true,
     }] : []),
+    // Review shortcuts fire only in review mode and never while typing in a field.
+    ...([
+      ["review-next", "j", "Next undecided change", "next"],
+      ["review-previous", "k", "Previous undecided change", "previous"],
+      ["review-accept", "a", "Accept current change", "accept"],
+      ["review-reject", "r", "Reject current change", "reject"],
+    ] as const).map(([id, key, description, action]): ShortcutDefinition => ({
+      id, key, description,
+      category: "Review",
+      action: () => reviewActions.current?.[action](),
+      ignoreWhenEditorFocused: true,
+      shouldFire: () => reviewActive && reviewActions.current !== null && !document.querySelector('[role="dialog"]'),
+    })),
     {
       id: "help",
       key: "?",
@@ -1286,7 +1326,7 @@ export default function EditorPage() {
         },
       },
     ] : []),
-  ], [handleAddEntity, shortcutDialogOpen, showHistory, canSuggest, canUseLLM]);
+  ], [handleAddEntity, shortcutDialogOpen, showHistory, canSuggest, canUseLLM, reviewActive]);
 
   useKeyboardShortcuts(keyboardShortcuts);
 
@@ -1354,7 +1394,8 @@ export default function EditorPage() {
   // UNLESS anonymous proposal mode applies (AUTH_MODE != required + public
   // project): those users are this page's audience in propose mode (PR-7).
   // Anonymous visitors can propose on public projects in provider-less modes.
-  if (((status === "unauthenticated" && !hasValidAccess) || (project && !canSuggest)) && !canPropose) {
+  // A member who can only read stays for review: review mode is read-only for them.
+  if (((status === "unauthenticated" && !hasValidAccess) || (project && !canSuggest && !reviewActive)) && !canPropose) {
     router.replace(`/projects/${projectId}`);
     return (
       <>
@@ -1404,8 +1445,20 @@ export default function EditorPage() {
 
   return (
     <BranchProvider projectId={projectId} accessToken={session?.accessToken} initialBranch={initialBranch} adoptedBranch={suggestionSession.isResumed ? suggestionSession.branch ?? undefined : undefined}>
+      <ReviewModeProvider
+        projectId={projectId}
+        accessToken={session?.accessToken}
+        sessionStatus={status}
+        userId={session?.user?.id ?? session?.user?.email ?? undefined}
+        userRole={project?.user_role}
+        ontologyPath={project?.git_ontology_path ?? undefined}
+        activeBranch={activeBranch}
+        onSwitchBranch={switchBranchForReview}
+        onNavigate={navigateForReview}
+        actionsRef={reviewActions}
+      >
       <Header />
-      <main id="main-content" className="min-h-[calc(100vh-4rem)] bg-slate-100 dark:bg-slate-900">
+      <main id="main-content" className={`min-h-[calc(100vh-4rem)] bg-slate-100 dark:bg-slate-900${reviewActive ? " md:flex md:h-[calc(100vh-4rem-1px)] md:min-h-0 md:flex-col md:overflow-hidden" : ""}`} style={{ "--review-bar-h": `${reviewBarHeight}px` } as React.CSSProperties}>
         {sourceRevisionConflict && (
           <SourceRevisionConflictBanner
             conflict={sourceRevisionConflict}
@@ -1544,7 +1597,7 @@ export default function EditorPage() {
                 </div>
 
                 {/* Branch Selector */}
-                <BranchSelector onBranchChange={handleBranchChange} canCreateBranch={canEdit} readOnly={!hasValidAccess} />
+                <BranchSelector onBranchChange={handleBranchChange} canCreateBranch={canEdit} readOnly={!hasValidAccess} requestedBranch={reviewBranch} />
               </div>
 
               {/* Share */}
@@ -1645,9 +1698,15 @@ export default function EditorPage() {
           </div>
         )}
 
+        {/* Review bar — present only in review mode; the panes below give up its height. */}
+        <ReviewBar onHeightChange={setReviewBarHeight} />
+
         {/* Main Editor Layout — mode-dependent */}
         {/* Phones: the page itself scrolls instead of fixed-height panes. */}
-        <div className="relative flex h-[calc(100vh-4rem-3.5rem)] max-md:h-auto max-md:min-h-[calc(100dvh-4rem)]">
+        {/* In review the panes take what the header rows and the review bar leave, however those wrap. */}
+        <div className={reviewActive
+          ? "relative flex max-md:h-auto max-md:min-h-[calc(100dvh-4rem)] md:min-h-0 md:flex-1"
+          : "relative flex h-[calc(100vh-4rem-3.5rem-var(--review-bar-h,0px))] max-md:h-auto max-md:min-h-[calc(100dvh-4rem)]"}>
           <div className="flex-1 flex min-w-0 overflow-hidden max-md:overflow-visible">
             {editorMode === "developer" ? (
               <div className="flex min-w-0 flex-1 flex-col">
@@ -1655,12 +1714,14 @@ export default function EditorPage() {
                   projectId={projectId}
                   accessToken={session?.accessToken}
                   activeBranch={isAnonymousProposalMode && anonymousSuggestion.branch ? anonymousSuggestion.branch : activeBranch}
-                  canEdit={isAnonymousProposalMode ? true : !!canEdit}
+                  canEdit={reviewActive ? false : isAnonymousProposalMode ? true : !!canEdit}
+                  reviewView={reviewView}
+                  onReviewViewChange={setReviewView}
                   userRole={project?.user_role}
                   entityNavigationRef={entityNavigationRef}
-                  canSuggest={!!canSuggest && !isResumeReadOnly}
+                  canSuggest={!reviewActive && !!canSuggest && !isResumeReadOnly}
                   trustGate={trustGate}
-                  isSuggestionMode={isAnonymousProposalMode || canEditSuggestion}
+                  isSuggestionMode={!reviewActive && (isAnonymousProposalMode || canEditSuggestion)}
                   nodes={nodes}
                   isTreeLoading={isTreeLoading}
                   treeError={treeError}
@@ -1722,9 +1783,9 @@ export default function EditorPage() {
                   onReparentClass={handleReparentClass}
                   reparentOptimistic={reparentOptimistic}
                   rollbackReparent={rollbackReparent}
-                  showSignInToEdit={!hasValidAccess && showAuthUI && !canPropose}
+                  showSignInToEdit={!reviewActive && !hasValidAccess && showAuthUI && !canPropose}
                   onSignInToEdit={() => signIn("zitadel", { callbackUrl: window.location.href })}
-                  canPropose={canPropose && !isAnonymousProposalMode}
+                  canPropose={canPropose && !isAnonymousProposalMode && !reviewActive}
                   onProposeEdit={handleProposeEdit}
                   isProposeEditStarting={anonymousSuggestion.isStarting}
                   isAnonymousProposalMode={isAnonymousProposalMode}
@@ -1739,12 +1800,14 @@ export default function EditorPage() {
                 projectId={projectId}
                 accessToken={session?.accessToken}
                 activeBranch={isAnonymousProposalMode && anonymousSuggestion.branch ? anonymousSuggestion.branch : activeBranch}
-                canEdit={isAnonymousProposalMode ? true : !!canEdit}
+                canEdit={reviewActive ? false : isAnonymousProposalMode ? true : !!canEdit}
+                  reviewView={reviewView}
+                  onReviewViewChange={setReviewView}
                 userRole={project?.user_role}
-                canSuggest={!!canSuggest && !isResumeReadOnly}
+                canSuggest={!reviewActive && !!canSuggest && !isResumeReadOnly}
                 trustGate={trustGate}
                 entityNavigationRef={entityNavigationRef}
-                isSuggestionMode={isAnonymousProposalMode || canEditSuggestion}
+                isSuggestionMode={!reviewActive && (isAnonymousProposalMode || canEditSuggestion)}
                 nodes={nodes}
                 isTreeLoading={isTreeLoading}
                 treeError={treeError}
@@ -1790,9 +1853,9 @@ export default function EditorPage() {
                 onReparentClass={handleReparentClass}
                 reparentOptimistic={reparentOptimistic}
                 rollbackReparent={rollbackReparent}
-                showSignInToEdit={!hasValidAccess && showAuthUI && !canPropose}
+                showSignInToEdit={!reviewActive && !hasValidAccess && showAuthUI && !canPropose}
                 onSignInToEdit={() => signIn("zitadel", { callbackUrl: window.location.href })}
-                canPropose={canPropose && !isAnonymousProposalMode}
+                canPropose={canPropose && !isAnonymousProposalMode && !reviewActive}
                 onProposeEdit={handleProposeEdit}
                 isProposeEditStarting={anonymousSuggestion.isStarting}
                 isAnonymousProposalMode={isAnonymousProposalMode}
@@ -1935,6 +1998,7 @@ export default function EditorPage() {
             : undefined
         }
       />
+      </ReviewModeProvider>
     </BranchProvider>
   );
 }

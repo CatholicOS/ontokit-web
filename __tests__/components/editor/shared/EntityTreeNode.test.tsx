@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 // Mock dnd-kit with configurable isOver
@@ -18,10 +18,15 @@ vi.mock("@/components/editor/TreeNodeContextMenu", () => ({
 vi.mock("@/components/ui/context-menu", () => ({
   ContextMenu: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   ContextMenuTrigger: ({ children }: { children: React.ReactNode; asChild?: boolean }) => <>{children}</>,
+  ContextMenuContent: ({ children, ...props }: { children: React.ReactNode; "aria-label"?: string }) => <div role="menu" aria-label={props["aria-label"]}>{children}</div>,
+  ContextMenuItem: ({ children, onSelect, disabled }: { children: React.ReactNode; onSelect?: () => void; disabled?: boolean }) => (
+    <button type="button" role="menuitem" disabled={disabled} onClick={onSelect}>{children}</button>
+  ),
 }));
 
 import { EntityTreeNodeRow } from "@/components/editor/shared/EntityTreeNode";
-import type { EntityTreeNode } from "@/lib/ontology/types";
+import { ReviewRowsProvider, type ReviewRowActions } from "@/components/editor/shared/ChangedEntitiesContext";
+import type { EntityTreeNode, ReviewRowInfo } from "@/lib/ontology/types";
 
 function makeNode(overrides: Partial<EntityTreeNode> = {}): EntityTreeNode {
   return {
@@ -561,5 +566,104 @@ describe("EntityTreeNodeRow", () => {
     const treeItem = container.querySelector(".tree-item");
     expect(treeItem).not.toBeNull();
     expect(treeItem!.getAttribute("style")).toContain("padding-left: 68px");
+  });
+});
+
+describe("EntityTreeNodeRow in review", () => {
+  const actions: ReviewRowActions = { canDecide: true, bulk: vi.fn(), retry: vi.fn() };
+  const props = { depth: 1, onSelect: vi.fn(), onExpand: vi.fn(), onCollapse: vi.fn() };
+  const info = (overrides: Partial<ReviewRowInfo> = {}): ReviewRowInfo => ({
+    status: "changed", ghost: false, movedFrom: [], movedTo: [], matching: 4, undecided: 4, selfMatching: 4, selfUndecided: 4, ai: false, ...overrides,
+  });
+  const show = (node: EntityTreeNode, rowActions = actions, marks?: Map<string, ReviewRowInfo>) => render(
+    <ReviewRowsProvider actions={rowActions} marks={marks}><EntityTreeNodeRow node={node} {...props} /></ReviewRowsProvider>,
+  );
+
+  beforeEach(() => vi.clearAllMocks());
+
+  const statuses: Array<[ReviewRowInfo["status"], Partial<ReviewRowInfo>, string, string]> = [
+    ["added", {}, "Added", "Lease, added, 4 changes undecided"],
+    ["changed", { ai: true }, "Changed", "Lease, changed, AI proposal, 4 changes undecided"],
+    ["moved", { movedFrom: ["Industrial Design"] }, "Moved here", "Lease, moved from Industrial Design, 4 changes undecided"],
+    ["moved_from", { ghost: true, movedTo: ["Patent Law"] }, "Moved away", "Lease, no longer here, moved to Patent Law, 4 changes undecided"],
+    ["removed", { ghost: true }, "Removed", "Lease, removed in this draft, 4 changes undecided"],
+  ];
+  it.each(statuses)("names a %s row by its mark and count, in words", (status, extra, mark, name) => {
+    show(makeNode({ label: "Lease", review: info({ status, ...extra }) }));
+    expect(screen.getByRole("treeitem").getAttribute("aria-label")).toBe(name);
+    // The mark is a labelled shape of its own, never colour alone.
+    const glyph = screen.getByRole("img", { name: mark });
+    expect(glyph.getAttribute("data-review-status")).toBe(status);
+    expect(glyph.querySelector("svg")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "4 changes undecided" }).textContent).toBe("4");
+    expect(screen.queryAllByRole("img", { name: "AI proposal" })).toHaveLength("ai" in extra ? 1 : 0);
+  });
+
+  it("shows where a moved class came from, and strikes through a ghost", () => {
+    const { unmount } = show(makeNode({ label: "Design Patent Law", review: info({ status: "moved", movedFrom: ["Industrial Design"] }) }));
+    expect(screen.getByText("moved from Industrial Design")).toBeTruthy();
+    expect(screen.getByText("Design Patent Law").className).not.toContain("line-through");
+    unmount();
+
+    show(makeNode({ label: "Design Patent Law", rowId: "old", review: info({ status: "moved_from", ghost: true, movedTo: ["Patent Law"] }) }));
+    expect(screen.getByText("moved to Patent Law")).toBeTruthy();
+    expect(screen.getByText("Design Patent Law").className).toContain("line-through");
+    expect(screen.getByRole("treeitem").getAttribute("data-review-ghost")).toBe("true");
+    // A ghost is decided in the detail pane, where its move reads as one change.
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("shows a decided row as decided, with no count", () => {
+    show(makeNode({ label: "Party", hasChildren: true, review: info({ status: "unchanged", matching: 8, undecided: 0, selfMatching: 0, selfUndecided: 0 }) }));
+    expect(screen.getByRole("treeitem").getAttribute("aria-label")).toBe("Party, all 8 changes decided in this branch");
+    expect(screen.getByRole("img", { name: "All 8 changes decided in this branch" })).toBeTruthy();
+    expect(screen.queryByTestId("review-row-count")).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Nothing undecided in this branch" })).toHaveProperty("disabled", true);
+  });
+
+  it("tells an ancestor's count from a count on the row itself", () => {
+    show(makeNode({ label: "Party", hasChildren: true, review: info({ status: "unchanged", matching: 8, undecided: 8, selfMatching: 0, selfUndecided: 0 }) }));
+    const count = screen.getByRole("img", { name: "8 changes undecided in this branch" });
+    expect(count.className).toContain("ring-1");
+    expect(screen.queryByRole("img", { name: /Added|Changed|Moved|Removed/ })).toBeNull();
+  });
+
+  it("offers accept and reject for the whole branch, with its count", async () => {
+    const node = makeNode({ label: "Forums and Venues", hasChildren: true, review: info({ status: "unchanged", matching: 640, undecided: 640, selfMatching: 0, selfUndecided: 0 }) });
+    show(node);
+    expect(screen.getByRole("button", { name: "Decide changes in Forums and Venues" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Accept 640 in this branch" }));
+    expect(actions.bulk).toHaveBeenCalledWith("accepted", node.iri);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Reject 640 in this branch" }));
+    expect(actions.bulk).toHaveBeenLastCalledWith("rejected", node.iri);
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("gives a reader the marks without the branch actions", () => {
+    show(makeNode({ label: "Lease", review: info() }), { ...actions, canDecide: false });
+    expect(screen.getByRole("img", { name: "Changed" })).toBeTruthy();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Decide changes/ })).toBeNull();
+  });
+
+  it("offers Retry on a row whose children failed to load", async () => {
+    show(makeNode({ label: "Party", rowId: "root\u001fparty", hasChildren: true, isExpanded: true, review: info({ loadFailed: true }) }));
+    expect(screen.getByRole("alert").textContent).toContain("Could not load this branch.");
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(actions.retry).toHaveBeenCalledWith("root\u001fparty");
+  });
+
+  it("reads its mark by entity in a tree that is not pruned, and passes its row id on select", async () => {
+    const node = makeNode({ label: "Lease" });
+    show(node, actions, new Map([[node.iri, info({ status: "added" })]]));
+    expect(screen.getByRole("img", { name: "Added" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("treeitem"));
+    expect(props.onSelect).toHaveBeenCalledWith(node.iri);
+
+    cleanup();
+    show(makeNode({ label: "Lease", rowId: "a\u001fb", review: info() }));
+    await userEvent.click(screen.getByRole("treeitem"));
+    expect(props.onSelect).toHaveBeenLastCalledWith(node.iri, "a\u001fb");
+    expect(screen.getByRole("treeitem").id).toBe(`tree-item-${encodeURIComponent("a\u001fb")}`);
   });
 });

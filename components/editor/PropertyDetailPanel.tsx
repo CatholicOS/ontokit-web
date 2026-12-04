@@ -1,5 +1,7 @@
 "use client";
 
+import { useReviewMode } from "@/components/review/ReviewModeProvider";
+import { ALT_LABEL, ReviewDetailFallback, ReviewEntityDetail, type EntityReviewDetail } from "@/components/review/ReviewEntityDetail";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import {
   Info,
@@ -89,7 +91,22 @@ interface PropertyDetailPanelProps {
   ) => Promise<void>;
 }
 
-export function PropertyDetailPanel({
+export function PropertyDetailPanel(props: PropertyDetailPanelProps) {
+  const review = useReviewMode();
+  if (!review || !props.propertyIri) return <PropertyDetailContent {...props} />;
+  return (
+    <ReviewEntityDetail iri={props.propertyIri} kind="property" branch={props.branch} review={review}
+      source={{ content: props.sourceContent, accessToken: props.accessToken }}>
+      {(detail) => (
+        <PropertyDetailContent {...props} branch={detail.branch} sourceContent={detail.sourceContent ?? ""} reviewDetail={detail}
+          canEdit={false} canUseLLM={false} headerActions={undefined}
+          onNavigateToEntity={props.onNavigateToEntity && ((iri) => review.guard(() => props.onNavigateToEntity?.(iri)))} />
+      )}
+    </ReviewEntityDetail>
+  );
+}
+
+function PropertyDetailContent({
   projectId,
   propertyIri,
   sourceContent,
@@ -105,7 +122,8 @@ export function PropertyDetailPanel({
   byoKey,
   headerActions,
   onAddSuggestedProperty,
-}: PropertyDetailPanelProps) {
+  reviewDetail,
+}: PropertyDetailPanelProps & { reviewDetail?: EntityReviewDetail }) {
   // Parse property detail from source
   const detail = useMemo((): ParsedPropertyDetail | null => {
     if (!propertyIri || !sourceContent) return null;
@@ -593,6 +611,14 @@ export function PropertyDetailPanel({
     );
   }
 
+  if (reviewDetail && !detail) {
+    return (
+      <ReviewDetailFallback detail={reviewDetail} iri={propertyIri}>
+        {reviewDetail.sourceError && <p role="alert" className="text-sm">Could not load ontology source for this revision.</p>}
+      </ReviewDetailFallback>
+    );
+  }
+
   if (!sourceContent) {
     return (
       <div className="flex h-full items-center justify-center">
@@ -663,6 +689,7 @@ export function PropertyDetailPanel({
             )}
           </div>
         </div>
+        {reviewDetail?.rows("header")}
       </div>
 
       {/* Auto-save affordance bar — pinned edit toolbar */}
@@ -680,6 +707,7 @@ export function PropertyDetailPanel({
       <div className="flex-1 overflow-y-auto">
         {/* Content */}
         <div className="p-4 space-y-3">
+          {reviewDetail?.status}
           {/* Labels */}
           {isEditing ? (
             <Section title="Label(s)" icon={<Tag className="h-4 w-4" />} headerActions={canUseLLM ? <SuggestImprovementsButton onRequest={annotationsSuggestions.request} isLoading={annotationsSuggestions.isLoading} disabled={!propertyIri} /> : undefined}>
@@ -698,16 +726,17 @@ export function PropertyDetailPanel({
               </div>
               {renderSuggestionSlot(annotationsSuggestions)}
             </Section>
-          ) : detail.labels.length > 0 ? (
+          ) : (detail.labels.length > 0 || reviewDetail?.has(LABEL_IRI)) ? (
             <Section title="Label(s)" icon={<Tag className="h-4 w-4" />} headerActions={canUseLLM ? <SuggestImprovementsButton onRequest={annotationsSuggestions.request} isLoading={annotationsSuggestions.isLoading} disabled={!propertyIri} /> : undefined}>
               <div className="space-y-1">
-                {detail.labels.map((label, index) => (
+                {(reviewDetail?.literals(LABEL_IRI, detail.labels) ?? detail.labels).map((label, index) => (
                   <div key={index} className="flex items-center gap-2">
                     <span className="text-sm text-slate-700 dark:text-slate-300">{label.value}</span>
                   </div>
                 ))}
               </div>
               {renderSuggestionSlot(annotationsSuggestions)}
+              {reviewDetail?.rows(LABEL_IRI)}
             </Section>
           ) : null}
 
@@ -731,16 +760,17 @@ export function PropertyDetailPanel({
                 ))}
               </div>
             </Section>
-          ) : detail.definitions.length > 0 ? (
+          ) : (detail.definitions.length > 0 || reviewDetail?.has(DEFINITION_IRI)) ? (
             <Section title="Definition" icon={<Lightbulb className="h-4 w-4" />}>
               <div className="space-y-1">
-                {detail.definitions.map((def, index) => (
+                {(reviewDetail?.literals(DEFINITION_IRI, detail.definitions) ?? detail.definitions).map((def, index) => (
                   <div key={index} className="flex items-center gap-2">
                     {def.lang && <LanguageFlag lang={def.lang} />}
                     <span className="text-sm text-slate-700 dark:text-slate-300">{def.value}</span>
                   </div>
                 ))}
               </div>
+              {reviewDetail?.rows(DEFINITION_IRI)}
             </Section>
           ) : null}
 
@@ -764,21 +794,22 @@ export function PropertyDetailPanel({
                 ))}
               </div>
             </Section>
-          ) : detail.comments.length > 0 ? (
+          ) : (detail.comments.length > 0 || reviewDetail?.has(COMMENT_IRI)) ? (
             <Section title="Comment(s)" icon={<MessageSquare className="h-4 w-4" />}>
               <div className="space-y-1">
-                {detail.comments.map((c, index) => (
+                {(reviewDetail?.literals(COMMENT_IRI, detail.comments) ?? detail.comments).map((c, index) => (
                   <div key={index} className="flex items-center gap-2">
                     {c.lang && <LanguageFlag lang={c.lang} />}
                     <span className="text-sm text-slate-700 dark:text-slate-300">{c.value}</span>
                   </div>
                 ))}
               </div>
+              {reviewDetail?.rows(COMMENT_IRI)}
             </Section>
           ) : null}
 
           {/* Domain */}
-          {(isEditing || detail.domainIris.length > 0) && (
+          {(isEditing || detail.domainIris.length > 0 || reviewDetail?.has("domain")) && (
             <Section title="Domain" icon={<ArrowRight className="h-4 w-4" />} headerActions={canUseLLM ? <SuggestImprovementsButton onRequest={edgesSuggestions.request} isLoading={edgesSuggestions.isLoading} disabled={!propertyIri} /> : undefined}>
               {isEditing ? (
                 <IriList
@@ -794,14 +825,15 @@ export function PropertyDetailPanel({
                   resolvedLabels={resolvedLabels}
                 />
               ) : (
-                <IriLinks iris={detail.domainIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+                <IriLinks iris={reviewDetail?.iris("domain", detail.domainIris) ?? detail.domainIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
               )}
               {renderSuggestionSlot(edgesSuggestions)}
+              {reviewDetail?.rows("domain")}
             </Section>
           )}
 
           {/* Range */}
-          {(isEditing || detail.rangeIris.length > 0) && (
+          {(isEditing || detail.rangeIris.length > 0 || reviewDetail?.has("range")) && (
             <Section title="Range" icon={<ArrowRight className="h-4 w-4 rotate-180" />} headerActions={canUseLLM ? <SuggestImprovementsButton onRequest={edgesSuggestions.request} isLoading={edgesSuggestions.isLoading} disabled={!propertyIri} /> : undefined}>
               {isEditing ? (
                 <IriList
@@ -817,14 +849,15 @@ export function PropertyDetailPanel({
                   resolvedLabels={resolvedLabels}
                 />
               ) : (
-                <IriLinks iris={detail.rangeIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+                <IriLinks iris={reviewDetail?.iris("range", detail.rangeIris) ?? detail.rangeIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
               )}
               {renderSuggestionSlot(edgesSuggestions)}
+              {reviewDetail?.rows("range")}
             </Section>
           )}
 
           {/* Parent Properties */}
-          {(isEditing || detail.parentIris.length > 0) && (
+          {(isEditing || detail.parentIris.length > 0 || reviewDetail?.has("parents")) && (
             <Section title="Parent Properties" icon={<ArrowUp className="h-4 w-4" />}>
               {isEditing ? (
                 <IriList
@@ -840,13 +873,14 @@ export function PropertyDetailPanel({
                   resolvedLabels={resolvedLabels}
                 />
               ) : (
-                <IriLinks iris={detail.parentIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+                <IriLinks iris={reviewDetail?.iris("parents", detail.parentIris) ?? detail.parentIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
               )}
+              {reviewDetail?.rows("parents")}
             </Section>
           )}
 
           {/* Inverse Of (object properties only) */}
-          {(isEditing || detail.inverseOf) && detail.propertyType === "object" && (
+          {((isEditing || detail.inverseOf) && detail.propertyType === "object" || reviewDetail?.has("inverse")) && (
             <Section title="Inverse Of" icon={<ArrowLeftRight className="h-4 w-4" />}>
               {isEditing ? (
                 <IriList
@@ -863,8 +897,9 @@ export function PropertyDetailPanel({
                   resolvedLabels={resolvedLabels}
                 />
               ) : detail.inverseOf ? (
-                <IriLinks iris={[detail.inverseOf]} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+                <IriLinks iris={reviewDetail?.iris("inverse", [detail.inverseOf]) ?? [detail.inverseOf]} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
               ) : null}
+              {reviewDetail?.rows("inverse")}
             </Section>
           )}
 
@@ -940,7 +975,7 @@ export function PropertyDetailPanel({
                 {renderSuggestionSlot(annotationsSuggestions)}
               </div>
             </Section>
-          ) : detail.annotations.length > 0 ? (
+          ) : (detail.annotations.length > 0 || !!reviewDetail?.annotationIris.length || reviewDetail?.has("annotations")) ? (
             <div className="space-y-1">
               <div className="flex gap-4 max-md:flex-col max-md:gap-1">
                 <div className="w-40 shrink-0 max-md:w-full flex items-start gap-1.5 pt-1">
@@ -948,31 +983,51 @@ export function PropertyDetailPanel({
                   <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Annotations</span>
                 </div>
               </div>
-              {detail.annotations.flatMap((ann) =>
-                ann.values.map((v, vi) => {
-                  const { displayLabel: propLabel, curie } = getAnnotationPropertyInfo(ann.property_iri);
-                  const effectiveLabel = resolvedLabels[ann.property_iri] || propLabel;
-                  return (
-                    <div key={`${ann.property_iri}-${vi}`} className="flex gap-4 max-md:flex-col max-md:gap-1">
-                      <div className="w-40 shrink-0 max-md:w-full flex items-center">
-                        <span className="rounded-sm bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300" title={curie}>{effectiveLabel}</span>
+              {detail.annotations.map((ann) => (
+                <div key={ann.property_iri} className="space-y-1">
+                  {reviewDetail?.has(ann.property_iri) && (
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      {ann.property_iri === ALT_LABEL ? "Synonyms" : (resolvedLabels[ann.property_iri] || getAnnotationPropertyInfo(ann.property_iri).displayLabel)}
+                    </p>
+                  )}
+                  {(reviewDetail?.literals(ann.property_iri, ann.values) ?? ann.values).map((v, vi) => {
+                    const { displayLabel: propLabel, curie } = getAnnotationPropertyInfo(ann.property_iri);
+                    const effectiveLabel = reviewDetail && ann.property_iri === ALT_LABEL ? "Synonyms" : resolvedLabels[ann.property_iri] || propLabel;
+                    return (
+                      <div key={`${ann.property_iri}-${vi}`} className="flex gap-4 max-md:flex-col max-md:gap-1">
+                        <div className="w-40 shrink-0 max-md:w-full flex items-center">
+                          <span className="rounded-sm bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-300" title={curie}>{effectiveLabel}</span>
+                        </div>
+                        <div className="min-w-0 flex-1 flex items-center gap-2">
+                          {v.lang && <LanguageFlag lang={v.lang} />}
+                          <span className="text-sm text-slate-700 dark:text-slate-300">{v.value}</span>
+                        </div>
                       </div>
-                      <div className="min-w-0 flex-1 flex items-center gap-2">
-                        {v.lang && <LanguageFlag lang={v.lang} />}
-                        <span className="text-sm text-slate-700 dark:text-slate-300">{v.value}</span>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
+                    );
+                  })}
+                  {reviewDetail?.rows(ann.property_iri)}
+                </div>
+              ))}
+              {reviewDetail?.annotationIris.filter((iri) => !detail.annotations.some((ann) => ann.property_iri === iri)).map((iri) => (
+                <div key={iri}>
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    {iri === ALT_LABEL ? "Synonyms" : getAnnotationPropertyInfo(iri).displayLabel}
+                  </p>
+                  {reviewDetail.rows(iri)}
+                </div>
+              ))}
+              {reviewDetail?.rows("annotations")}
             </div>
           ) : null}
 
           {/* Relationships */}
-          {(isEditing || detail.seeAlsoIris.length > 0 || detail.isDefinedByIris.length > 0) && (
+          {(isEditing || detail.seeAlsoIris.length > 0 || detail.isDefinedByIris.length > 0 || reviewDetail?.has("relationships")) && (
             <Section title="Relationships" icon={<Link2 className="h-4 w-4" />}>
               <RelationshipSection
-                groups={editRelationships}
+                groups={reviewDetail ? editRelationships.map((group) => ({
+                  ...group,
+                  targets: group.targets.filter(({ iri }) => reviewDetail.iris("relationships", [iri], group.property_iri).length > 0),
+                })) : editRelationships}
                 isEditing={isEditing}
                 projectId={projectId}
                 accessToken={accessToken}
@@ -984,6 +1039,7 @@ export function PropertyDetailPanel({
                 onNavigateToClass={onNavigateToEntity}
                 onSaveNeeded={() => triggerSave()}
               />
+              {reviewDetail?.rows("relationships")}
             </Section>
           )}
 
@@ -1000,16 +1056,18 @@ export function PropertyDetailPanel({
           )}
 
           {/* Equivalents (read-only) */}
-          {detail.equivalentIris.length > 0 && (
+          {(detail.equivalentIris.length > 0 || reviewDetail?.has("equivalent")) && (
             <Section title="Equivalent Properties" icon={<Equal className="h-4 w-4" />}>
-              <IriLinks iris={detail.equivalentIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+              <IriLinks iris={reviewDetail?.iris("equivalent", detail.equivalentIris) ?? detail.equivalentIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+              {reviewDetail?.rows("equivalent")}
             </Section>
           )}
 
           {/* Disjoint (read-only) */}
-          {detail.disjointIris.length > 0 && (
+          {(detail.disjointIris.length > 0 || reviewDetail?.has("disjoint")) && (
             <Section title="Disjoint Properties" icon={<Ban className="h-4 w-4" />}>
-              <IriLinks iris={detail.disjointIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+              <IriLinks iris={reviewDetail?.iris("disjoint", detail.disjointIris) ?? detail.disjointIris} onNavigate={onNavigateToEntity} resolvedLabels={resolvedLabels} />
+              {reviewDetail?.rows("disjoint")}
             </Section>
           )}
         </div>
