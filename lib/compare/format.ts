@@ -119,6 +119,7 @@ function nameList(labels: string[]) {
 /** The words a decision confirmation shows, built from the API's preview so every count is the server's. */
 export function confirmationCopy(confirmation: {
   kind: "single" | "bulk";
+  item?: CompareItem;
   decision: "accepted" | "rejected" | "pending";
   preview: import("@/lib/api/compare").DecisionPreview;
   scope?: string;
@@ -136,7 +137,8 @@ export function confirmationCopy(confirmation: {
     lines.push(confirmation.scope ? `Covers ${countLabel(preview.will_change, "change")} matching ${confirmation.scope}.` : `Covers ${countLabel(preview.will_change, "change")}.`);
   }
   if (preview.closure.length) {
-    const linked = countLabel(preview.closure.length, "linked change");
+    const rejectingAddition = decision === "rejected" && confirmation.item?.change_type === "entity_added";
+    const linked = countLabel(preview.closure.length, rejectingAddition ? "dependent change" : "linked change");
     const also = decision === "accepted" ? "Also accepts" : decision === "rejected" ? "Also rejects" : "Also clears";
     lines.push(`${also} ${linked} on ${nameList(preview.closure.map(({ label }) => label))}.`);
   }

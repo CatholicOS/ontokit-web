@@ -38,8 +38,8 @@ import { useDraftStore } from "@/lib/stores/draftStore";
 export interface PendingReviewEdit {
   /** What the edit is on, for the prompt: "Spanish label on Tenant". */
   label: string;
-  /** Save the edit as "accept with my edit". Resolves false when the save failed. */
-  keep: () => Promise<boolean>;
+  /** Save the edit. Call onConfirmed after a deferred closure write succeeds. */
+  keep: (onConfirmed: () => void) => Promise<boolean>;
   discard: () => void;
 }
 
@@ -61,6 +61,10 @@ export interface ReviewModeValue {
   /** The tree the reviewer is in; Previous and Next walk its order. The active tab's tree sets it. */
   treeKind: CompareTreeKind | undefined;
   setTreeKind: (kind: CompareTreeKind | undefined) => void;
+  hasPendingEdit: boolean;
+  ontologyPath?: string;
+  replaceChange: (previousId: string, item: CompareItem) => void;
+  syncCurrent: (item: CompareItem) => void;
   /** Editors, admins, and owners decide; everyone else reads. */
   canReview: boolean;
   /** Plain-language name of the active filters, or "" when none. */
@@ -94,6 +98,13 @@ export function useReviewMode() {
   return useContext(ReviewModeContext);
 }
 
+const runNavigation = (action: () => void) => action();
+
+/** Guard editor navigation when a review row holds a draft. */
+export function useReviewNavigationGuard() {
+  return useReviewMode()?.guard ?? runNavigation;
+}
+
 const EDITOR_ROLES = new Set(["owner", "admin", "editor"]);
 
 function navigationType(type: string | null) {
@@ -107,6 +118,7 @@ export interface ReviewModeProviderProps {
   /** `loading` holds every read until the session settles. */
   sessionStatus: "loading" | "authenticated" | "unauthenticated";
   userId?: string;
+  ontologyPath?: string;
   userRole?: string | null;
   /** The branch the editor shows now. */
   activeBranch: string | undefined;
@@ -122,7 +134,7 @@ export interface ReviewModeProviderProps {
 }
 
 export function ReviewModeProvider({
-  projectId, accessToken, sessionStatus, userId, userRole, activeBranch, onSwitchBranch, onNavigate, kind, actionsRef, children,
+  projectId, accessToken, sessionStatus, userId, ontologyPath, userRole, activeBranch, onSwitchBranch, onNavigate, kind, actionsRef, children,
 }: ReviewModeProviderProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -170,7 +182,7 @@ export function ReviewModeProvider({
   const pair = active && state.base && state.head ? { base: state.base, head: state.head } : undefined;
   const pairKey = pair ? `${pair.base}\u0000${pair.head}` : "";
   const headDrafts = useDraftStore((store) => (pair ? store.getDraftIris(projectId, pair.head).length : 0));
-  const blockedByDrafts = !!pair && canReview && headDrafts > 0 && activeBranch !== pair.head;
+  const blockedByDrafts = !!pair && canReview && headDrafts > 0;
   const head = pair?.head;
   // Exit restores the branch a moment before the URL drops the review keys; without
   // this the entry rule below would pull the editor straight back to the draft.
@@ -228,8 +240,13 @@ export function ReviewModeProvider({
     announce(`${changeSummary(found.change)}.`);
   }, [session, state.change, state.filters.decision.length, patchUrl, onNavigate, announce]);
 
+  const syncCurrent = useCallback((item: CompareItem) => {
+    const id = new URLSearchParams(latest.current).get("change");
+    if (id === item.change_id) setCurrent(item);
+  }, []);
+
   const value = useMemo((): ReviewModeValue | null => {
-    if (!pair) return null;
+    if (!pair || blockedByDrafts) return null;
     const setFilter = (key: ReviewFilterKey, values: string[]) => guard(() => patchUrl({ filters: { ...state.filters, [key]: values } }));
     return {
       projectId,
@@ -239,6 +256,15 @@ export function ReviewModeProvider({
       viewer,
       treeKind,
       setTreeKind,
+      ontologyPath,
+      hasPendingEdit: !!pendingEdit,
+      syncCurrent,
+      replaceChange: (previousId, item) => {
+        if (new URLSearchParams(latest.current).get("change") !== previousId) return;
+        setCurrent(item);
+        setFocusRequest((count) => count + 1);
+        patchUrl({ change: item.change_id });
+      },
       canReview,
       scope,
       hasFilters,
@@ -257,6 +283,7 @@ export function ReviewModeProvider({
       }),
       selectChange: (item) => {
         setCurrent(item);
+        if (new URLSearchParams(latest.current).get("change") === (item?.change_id ?? null)) return;
         patchUrl({ change: item?.change_id ?? null });
       },
       step: (direction) => guard(() => void move(direction)),
@@ -266,7 +293,7 @@ export function ReviewModeProvider({
           announce("Select a change first. Press J for the next undecided change.");
           return;
         }
-        void session.decide(current, decision);
+        guard(() => void session.decide(current, decision));
       },
       bulk: (decision, subtree) => guard(() => void session.bulk(decision, {
         ...(subtree ? { filters: { subtree } } : {}),
@@ -279,7 +306,7 @@ export function ReviewModeProvider({
     };
     // The pair is stable per `pairKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pairKey, projectId, state, session, backend, viewer, treeKind, canReview, scope, hasFilters, current, focusRequest, guard, patchUrl, router, move, leave, announce]);
+  }, [pairKey, blockedByDrafts, projectId, state, session, backend, viewer, treeKind, ontologyPath, pendingEdit, syncCurrent, canReview, scope, hasFilters, current, focusRequest, guard, patchUrl, router, move, leave, announce]);
 
   useEffect(() => {
     if (!actionsRef) return;
@@ -296,23 +323,26 @@ export function ReviewModeProvider({
     const edit = pendingEdit;
     const action = held;
     if (!edit || !action) return;
+    const proceed = () => {
+      setPendingEdit(undefined);
+      setHeld(undefined);
+      action.run();
+    };
     if (keep) {
       setKeeping(true);
-      const savedEdit = await edit.keep().catch(() => false);
+      const savedEdit = await edit.keep(proceed).catch(() => false);
       setKeeping(false);
-      if (!savedEdit) return;
+      if (savedEdit) proceed();
     } else {
       edit.discard();
+      proceed();
     }
-    setPendingEdit(undefined);
-    setHeld(undefined);
-    action.run();
   };
 
   return (
     <ReviewModeContext.Provider value={value}>
       {children}
-      <Dialog open={!!held && !!pendingEdit} onOpenChange={(open) => { if (!open && !keeping) setHeld(undefined); }}>
+      <Dialog open={!!held && !!pendingEdit && !session.confirmation} onOpenChange={(open) => { if (!open && !keeping) setHeld(undefined); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Keep your unsaved edit?</DialogTitle>

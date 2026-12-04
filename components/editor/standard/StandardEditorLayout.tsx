@@ -1,5 +1,6 @@
 "use client";
 
+import { useReviewNavigationGuard } from "@/components/review/ReviewModeProvider";
 import type { AcceptedSuggestionProvenance } from "@/lib/ontology/suggestionProvenance";
 
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
@@ -318,12 +319,13 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
   const { reviewView, onReviewViewChange } = props;
   // A removed class, or the old place of a moved one, reads from the base ref (KTD13).
   const classDetailBranch = useReviewDetailRef(useReviewMode(), selectedIri, activeBranch);
+  const guardReviewNavigation = useReviewNavigationGuard();
   const [ownShowGraph, setOwnShowGraph] = useState(false);
   const showGraph = reviewView ? reviewView === "graph" : ownShowGraph;
   const setShowGraph = useCallback((show: boolean) => {
     if (!reviewView) setOwnShowGraph(show);
-    else if (show !== (reviewView === "graph")) onReviewViewChange?.(show ? "graph" : "tree");
-  }, [reviewView, onReviewViewChange]);
+    else if (show !== (reviewView === "graph")) guardReviewNavigation(() => onReviewViewChange?.(show ? "graph" : "tree"));
+  }, [reviewView, onReviewViewChange, guardReviewNavigation]);
 
   // Entity tab state
   const [activeTab, setActiveTab] = useState<EntityTab>("classes");
@@ -342,6 +344,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
       // and stays staring at the graph instead of the entity they navigated to.
       // Review keeps the view the reviewer chose while Previous and Next move.
       if (!reviewView) setShowGraph(false);
+      else setMobileDismissedKey(null);
       if (type === "property") {
         setActiveTab("properties");
         setSelectedPropertyIri(iri);
@@ -548,29 +551,29 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     // detail pane's Back control so keyboard/screen-reader users follow.
     requestAnimationFrame(() => mobileBackRef.current?.focus({ preventScroll: true }));
   }, []);
-  const selectClassFromTree = useCallback((iri: string) => {
+  const selectClassFromTree = useCallback((iri: string) => guardReviewNavigation(() => {
     openMobileDetail();
     selectNode(iri);
-  }, [openMobileDetail, selectNode]);
+  }), [guardReviewNavigation, openMobileDetail, selectNode]);
   const suggestFromTree = useCallback<OnClassSuggest>((iri, kind) => {
     setSuggestionIntent({ iri, kind, projectId, branch: activeBranch });
     setShowGraph(false);
     selectClassFromTree(iri);
   }, [activeBranch, projectId, selectClassFromTree, setShowGraph]);
-  const selectPropertyFromTree = useCallback((iri: string) => {
+  const selectPropertyFromTree = useCallback((iri: string) => guardReviewNavigation(() => {
     openMobileDetail();
     setSelectedPropertyIri(iri);
-  }, [openMobileDetail]);
-  const selectIndividualFromTree = useCallback((iri: string) => {
+  }), [guardReviewNavigation, openMobileDetail]);
+  const selectIndividualFromTree = useCallback((iri: string) => guardReviewNavigation(() => {
     openMobileDetail();
     setSelectedIndividualIri(iri);
-  }, [openMobileDetail]);
+  }), [guardReviewNavigation, openMobileDetail]);
 
   // A tab switch on a phone lands on that tab's list even when the tab kept a
   // selection from earlier: the visitor switched tabs to browse, and picking
   // an entity there opens its details. Programmatic navigation (lint issues,
   // entity links) goes through `setActiveTab` directly and still opens them.
-  const handleTabChange = useCallback((tab: EntityTab) => {
+  const handleTabChange = useCallback((tab: EntityTab) => guardReviewNavigation(() => {
     const tabSelection =
       tab === "classes" ? selectedIri
         : tab === "properties" ? selectedPropertyIri
@@ -578,12 +581,14 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     setActiveTab(tab);
     setMobileDismissedKey(mobileSelectionKey(tab, tabSelection));
     if (isSinglePaneViewport()) setShowGraph(false);
-  }, [selectedIri, selectedPropertyIri, selectedIndividualIri, setShowGraph]);
+  }), [guardReviewNavigation, selectedIri, selectedPropertyIri, selectedIndividualIri, setShowGraph]);
 
   const handleSearchSelect = (iri: string) => {
-    openMobileDetail();
-    baseSearchSelect(iri);
-    closeSearch();
+    guardReviewNavigation(() => {
+      openMobileDetail();
+      baseSearchSelect(iri);
+      closeSearch();
+    });
   };
 
   const layout = (
@@ -776,7 +781,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             ref={mobileBackRef}
             type="button"
             data-testid="mobile-back-to-tree"
-            onClick={showMobileTree}
+            onClick={() => guardReviewNavigation(showMobileTree)}
             className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-primary-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 dark:text-primary-400 dark:hover:bg-slate-700"
           >
             <ArrowLeft aria-hidden="true" className="h-4 w-4" />

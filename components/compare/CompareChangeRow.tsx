@@ -19,13 +19,13 @@ import { cn } from "@/lib/utils";
 
 export const LONG_VALUE_LENGTH = 140;
 
-const ORIGIN_DESCRIPTIONS = {
+export const ORIGIN_DESCRIPTIONS = {
   human: "Changed by a person in the draft.",
   ai: "Proposed by AI in the draft.",
   ai_edited: "Proposed by AI, then edited by a reviewer.",
 } as const;
 
-function Value({ term, tone, label }: { term: CompareValue; tone: "before" | "after"; label: string }) {
+export function CompareValueText({ term, tone, label }: { term: CompareValue; tone: "before" | "after"; label: string }) {
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const { value, language, datatype } = term;
@@ -214,19 +214,19 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
               {item.before !== null && (
                 <>
                   <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Before</span>
-                  <Value term={item.before} tone="before" label="Before" />
+                  <CompareValueText term={item.before} tone="before" label="Before" />
                 </>
               )}
               {proposed !== null && (
                 <>
                   <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">{edited !== null ? "Edited" : "After"}</span>
-                  <Value term={proposed} tone="after" label={edited !== null ? "Edited" : "After"} />
+                  <CompareValueText term={proposed} tone="after" label={edited !== null ? "Edited" : "After"} />
                 </>
               )}
               {edited !== null && item.after && (
                 <>
                   <span className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">Original value</span>
-                  <Value term={item.after} tone="before" label="Original value" />
+                  <CompareValueText term={item.after} tone="before" label="Original value" />
                 </>
               )}
             </div>

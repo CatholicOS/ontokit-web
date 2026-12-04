@@ -1451,6 +1451,7 @@ export default function EditorPage() {
         sessionStatus={status}
         userId={session?.user?.id ?? session?.user?.email ?? undefined}
         userRole={project?.user_role}
+        ontologyPath={project?.git_ontology_path ?? undefined}
         activeBranch={activeBranch}
         onSwitchBranch={switchBranchForReview}
         onNavigate={navigateForReview}
