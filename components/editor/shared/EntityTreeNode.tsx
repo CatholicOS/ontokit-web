@@ -6,7 +6,7 @@ import { Check, ChevronRight, ChevronDown, Circle, CircleDashed, CircleX, Minus,
 import { Tooltip } from "@/components/ui/tooltip";
 import { ORIGIN_LABELS } from "@/components/changes/OriginBadge";
 import { useChangedEntity, useReviewRow } from "./ChangedEntitiesContext";
-import { ReviewAiMark, ReviewCount, ReviewStatusMark, reviewMoveText, reviewRowLabel } from "./reviewMarkers";
+import { ReviewAiMark, ReviewCount, ReviewNeedsParentMark, ReviewStatusMark, reviewMoveText, reviewRowLabel } from "./reviewMarkers";
 import { cn } from "@/lib/utils";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { TreeNodeContextMenu, type OnClassSuggest } from "@/components/editor/TreeNodeContextMenu";
@@ -322,6 +322,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
       </span>
 
       {review?.ai && <ReviewAiMark />}
+      {!!review?.needsParent && <ReviewNeedsParentMark info={review} />}
 
       {reviewMenu && (
         <button

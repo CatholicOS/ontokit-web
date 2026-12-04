@@ -218,7 +218,7 @@ describe("fixture backend review contracts", () => {
     expect(roots.nodes.map((node) => node.label)).toEqual(["Legal concept"]);
     const level = await backend.tree({ ...refs, parent: `${NS}LegalConcept`, language: ["de"] });
     expect(level.nodes.map((node) => node.label)).toEqual(["Agreement", "Dispute resolution", "Legal source", "Party", "Property interest"]);
-    expect(level.nodes.find((node) => node.label === "Party")!.counts).toEqual({ matching: 2, undecided: 2, accepted: 0, rejected: 0, ai: 2, self_matching: 0, self_undecided: 0, self_accepted: 0, self_rejected: 0, self_ai: 0 });
+    expect(level.nodes.find((node) => node.label === "Party")!.counts).toEqual({ matching: 2, undecided: 2, accepted: 0, rejected: 0, ai: 2, self_matching: 0, self_undecided: 0, self_accepted: 0, self_rejected: 0, self_ai: 0, needs_parent: 0, self_needs_parent: 0 });
     expect(roots.unplaced).toEqual({ matching: 0, undecided: 0 });
     expect(level.unplaced).toBeUndefined();
     await expect(backend.tree({ ...refs, parent: `${NS}Nowhere` })).rejects.toMatchObject({ status: 404 });

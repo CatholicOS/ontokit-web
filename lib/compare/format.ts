@@ -127,6 +127,7 @@ export function confirmationCopy(confirmation: {
   filters?: { subtree?: string };
   again?: "refs_moved" | "count_changed" | "closure_changed";
   moveDelta?: number;
+  orphan?: { policy: "reject_descendants" | "reparent" | "leave_undecided" };
 }) {
   const { decision, preview } = confirmation;
   const verb = decision === "accepted" ? "Accept" : decision === "rejected" ? "Reject" : "Clear decisions on";
@@ -151,6 +152,13 @@ export function confirmationCopy(confirmation: {
   if (preview.overrides_acceptances.length) lines.push(`Replaces ${countLabel(preview.overrides_acceptances.length, "acceptance")} you already made on those changes.`);
   if (confirmation.overwrite && decision !== "pending") lines.push(`Replaces ${countLabel(preview.will_overwrite, "earlier decision")}.`);
   else if (confirmation.kind === "bulk" && decision !== "pending") lines.push("Earlier decisions and edits stay as they are.");
+  if (confirmation.orphan && preview.orphans?.length) {
+    const left = countLabel(preview.orphans.length, "class", "classes");
+    const does = confirmation.orphan.policy === "reject_descendants" ? "rejects them too"
+      : confirmation.orphan.policy === "reparent" ? "moves each under its suggested parent"
+      : "flags them “Needs parent”";
+    lines.push(`Leaves ${left} without a parent. Your saved choice ${does}.`);
+  }
   if (confirmation.filters?.subtree && preview.multi_parent_entities) {
     lines.push(`${countLabel(preview.multi_parent_entities, "class", "classes")} here also ${preview.multi_parent_entities === 1 ? "sits" : "sit"} under another parent.`);
   }

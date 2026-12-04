@@ -18,14 +18,28 @@ import {
   type DecisionMark,
   type DecisionPreview,
   type DecisionResult,
+  type DecisionWriteOptions,
   type NormalizedCompareFilters,
+  type Orphan,
+  type OrphanCascade,
+  type OrphanPolicy,
   type ReviseResult,
   type RevisionResult,
 } from "@/lib/api/compare";
 import { ApiError, getApiErrorMessage } from "@/lib/api/client";
 import { changeSummary, countLabel, describeFilters } from "@/lib/compare/format";
 import { loadMoveAdjustment } from "@/lib/compare/decisionUnits";
+import {
+  cascadeOfError,
+  invalidOrphanParent,
+  orphanAnnouncement,
+  orphansNeedingDecision,
+  rememberedApplies,
+  type OrphanChoice,
+  type OrphanGuard,
+} from "@/lib/compare/orphans";
 import { compareKey, isHeadMovedError } from "@/lib/hooks/useCompare";
+import { getLocalName } from "@/lib/utils";
 
 /**
  * One review session for a base and head pair. The List, Tree, and Graph views
@@ -40,6 +54,9 @@ import { compareKey, isHeadMovedError } from "@/lib/hooks/useCompare";
  *   Every other write previews again against the new commits and waits for a
  *   fresh confirmation, so nothing that arrived on the moved head is accepted
  *   unseen (KTD8).
+ * - A write that would leave classes without a parent waits for the reviewer to
+ *   say what happens to them. Nothing is stored until they choose; a policy
+ *   they asked to reuse answers for the rest of the session.
  */
 
 export interface ReviewConfirmation {
@@ -60,6 +77,34 @@ export interface ReviewConfirmation {
   undoable: boolean;
   /** Bulk: how far the item count sits above the decision count (a move's parent changes are one decision). */
   moveDelta?: number;
+  /** A remembered orphan policy this write will send. */
+  orphan?: OrphanChoice;
+}
+
+/** A write on hold until the reviewer says what happens to the classes it strands. */
+export interface OrphanPrompt {
+  guard: OrphanGuard;
+  kind: "single" | "bulk";
+  decision: CompareDecision;
+  orphans: Orphan[];
+  /** The write as previewed; absent when the count could not be read. */
+  confirmation?: ReviewConfirmation;
+  item?: CompareItem;
+  /** Accept guard: labels of the parents that were rejected. */
+  rejectedParents?: string[];
+  /** What rejecting the children too would add, when the API reports it. */
+  cascade?: OrphanCascade;
+  /** Why the dialog is back after a choice: the draft moved, or the API refused the policy. */
+  again?: "refs_moved" | "policy_refused";
+  /** `parent`: the picker's target was refused. `retry`: the draft write failed and can be sent again. */
+  problem?: { kind: "parent" | "retry"; message: string };
+}
+
+interface HeldWrite {
+  mark?: DecisionMark;
+  previous?: DecisionMark;
+  options?: BulkOptions;
+  onSaved?: () => void;
 }
 
 export interface BulkFailure {
@@ -208,6 +253,15 @@ export function useReviewSession({
     staleTime: 30_000,
     retry: false,
   });
+  // The tree owns the "needs parent" count; its roots sum every flagged class.
+  const needsParent = useQuery({
+    queryKey: [...diffKey, "needs-parent", base, head],
+    queryFn: async () => (await backend.tree({ base: base!, head: head!, kind: "class" })).nodes
+      .reduce((total, node) => total + (node.counts.needs_parent ?? 0), 0),
+    enabled: enabled && trackRenewal,
+    staleTime: 30_000,
+    retry: false,
+  });
   const loaded = source ? source.data : own.data;
   const data = loaded && loaded.base === base && loaded.head === head ? loaded : undefined;
 
@@ -224,6 +278,11 @@ export function useReviewSession({
   const [bulkFailure, setBulkFailure] = useState<BulkFailure & { options: BulkOptions }>();
   const [pullRequest, setPullRequest] = useState<ComparePullRequestResult>();
   const [pullRequestError, setPullRequestError] = useState<string>();
+  const [orphanPrompt, setOrphanPrompt] = useState<OrphanPrompt & { held: HeldWrite }>();
+  /** Session-scoped: the orphan policy the reviewer asked to reuse. Never sent to the server as a setting. */
+  const [rememberedOrphanPolicy, setRememberedOrphanPolicy] = useState<OrphanPolicy>();
+  /** Classes apply left out for lacking a parent, from the last pull request attempt. */
+  const [leftOutNeedsParent, setLeftOutNeedsParent] = useState(0);
   /** SHAs a 409 handed back, used until the next read catches up with them. */
   const [adopted, setAdopted] = useState<{ pairKey: string; seen: string; base_sha: string; head_sha: string }>();
 
@@ -239,6 +298,8 @@ export function useReviewSession({
 
   // Actions and their feedback belong to one ref pair; a late answer for another pair is dropped.
   const activePair = useRef<string | null>(pairKey);
+  /** What a remembered orphan policy just wrote, for the announcement. */
+  const orphanWrite = useRef<{ choice: OrphanChoice; updated: number } | undefined>(undefined);
   useLayoutEffect(() => {
     activePair.current = pairKey;
     return () => { activePair.current = null; };
@@ -256,6 +317,9 @@ export function useReviewSession({
     setPullRequest(undefined);
     setPullRequestError(undefined);
     setAdopted(undefined);
+    setOrphanPrompt(undefined);
+    setRememberedOrphanPolicy(undefined);
+    setLeftOutNeedsParent(0);
   }
 
   const announce = useCallback((message: string) => {
@@ -328,13 +392,77 @@ export function useReviewSession({
     return { status: "saved", updated: result.updated, closureApplied: result.closure_applied ?? 0 };
   }
 
+  const policyOptions = (choice: OrphanChoice | undefined): DecisionWriteOptions => choice
+    ? {
+      orphan_policy: choice.policy,
+      ...(choice.policy === "reparent" && choice.parent ? { orphan_parent: choice.parent } : {}),
+      ...(choice.policy === "reject_descendants" && choice.overwrite ? { overwrite: true } : {}),
+    }
+    : {};
+
+  /** A `reparent` commits to the draft: carry its new head into every later call, with no "draft changed" banner. */
+  function adoptOwnHead(result: DecisionResult, target: ComparePair) {
+    if (!result.head_sha || result.head_sha === target.head_sha) return;
+    setAdopted({ pairKey, seen, base_sha: target.base_sha, head_sha: result.head_sha });
+    setUndoStack([]);
+  }
+
+  /** Best effort: the names of the parents an accepted class lost to a rejection. */
+  async function rejectedParentsOf(target: ComparePair, orphans: Orphan[]) {
+    if (orphans.length !== 1) return [];
+    try {
+      const page = await backend.compare({ base: target.base, head: target.head, entity: [orphans[0].iri], limit: MAX_COMPARE_PAGE_SIZE });
+      const links = page.items.filter((entry) => entry.change_type === "parent_added" && entry.after?.kind === "iri");
+      const rejected = links.filter((entry) => entry.decision?.decision === "rejected");
+      return (rejected.length ? rejected : links).map((entry) => getLocalName(entry.after!.value));
+    } catch {
+      return [];
+    }
+  }
+
+  /** Hold a write and ask what happens to the classes it would leave without a parent. */
+  async function askOrphans(
+    target: ComparePair, orphans: Orphan[], held: HeldWrite,
+    prompt: Pick<OrphanPrompt, "kind" | "decision" | "confirmation" | "item" | "again" | "problem" | "cascade">,
+  ): Promise<ReviewOutcome> {
+    prompt = { ...prompt, cascade: prompt.cascade ?? prompt.confirmation?.preview.cascade };
+    const guard: OrphanGuard = prompt.decision === "accepted" ? "accept" : "reject";
+    const rejectedParents = guard === "accept" ? await rejectedParentsOf(target, orphans) : undefined;
+    setConfirmation(undefined);
+    setOrphanPrompt({ ...prompt, guard, orphans, rejectedParents, held });
+    return { status: "confirm" };
+  }
+
+  /** A refused orphan write the dialog can recover from: say why and keep it open. */
+  function orphanProblem(failure: unknown): OrphanPrompt["problem"] | undefined {
+    const parent = invalidOrphanParent(failure);
+    if (parent) return { kind: "parent", message: parent };
+    if (failure instanceof ApiError && failure.status === 503) {
+      return { kind: "retry", message: "The draft could not take the new parent link. Nothing was saved. Try again." };
+    }
+    // A reparent that lost a race answers with a plain 409 and stores nothing.
+    if (failure instanceof ApiError && failure.status === 409 && typeof failure.detail === "string") {
+      return { kind: "retry", message: "The draft changed while the classes moved. Nothing was saved. Try again." };
+    }
+    return undefined;
+  }
+
   async function writeSingle(
     current: ComparePair, item: CompareItem, mark: DecisionMark, previous: DecisionMark,
-    confirmed?: ReviewConfirmation, onSaved?: () => void,
+    confirmed?: ReviewConfirmation, onSaved?: () => void, orphan?: OrphanChoice, prompt?: OrphanPrompt,
   ): Promise<ReviewOutcome> {
     let target = current;
     const request = { decision: mark.decision, change_ids: [mark.change_id] };
     const mayExpand = mayHaveClosure(item, mark.decision);
+    const guard: OrphanGuard = mark.decision === "accepted" ? "accept" : "reject";
+    const describe = (preview: DecisionPreview): ReviewConfirmation => ({
+      kind: "single", decision: mark.decision, preview, item, mark,
+      overwrite: false, undoable: false, onSaved: confirmed?.onSaved ?? onSaved,
+    });
+    const hold = (orphans: Orphan[], preview: DecisionPreview | undefined, extra?: Pick<OrphanPrompt, "again" | "problem" | "cascade">) =>
+      askOrphans(target, orphans, { mark, previous, onSaved: confirmed?.onSaved ?? onSaved }, {
+        kind: "single", decision: mark.decision, item, confirmation: preview && describe(preview), ...extra,
+      });
     const ask = (preview: DecisionPreview, again?: ReviewConfirmation["again"]): ReviewOutcome => {
       setConfirmation({
         kind: "single", decision: mark.decision, preview, item, mark,
@@ -342,17 +470,51 @@ export function useReviewSession({
       });
       return { status: "confirm" };
     };
-    if (!confirmed && mayExpand) {
+    if (!confirmed && !orphan && mayExpand) {
       const previewed = await previewAt(target, request);
       target = previewed.pair;
-      if (hasClosure(previewed.preview)) return ask(previewed.preview);
+      const orphans = previewed.preview.orphans ?? [];
+      if (orphans.length) {
+        // Ask before the write, unless the reviewer already chose for this session.
+        if (!rememberedApplies(rememberedOrphanPolicy, orphans, guard, previewed.preview.cascade)) return hold(orphans, previewed.preview);
+        orphan = { policy: rememberedOrphanPolicy };
+        confirmed = describe(previewed.preview);
+      } else if (hasClosure(previewed.preview)) return ask(previewed.preview);
     }
     const closure = confirmed !== undefined;
-    const options = confirmed?.preview.reverses_rejections.length ? { reverse_rejections: true } : undefined;
+    const options: DecisionWriteOptions | undefined = confirmed?.preview.reverses_rejections.length || orphan
+      ? { ...(confirmed?.preview.reverses_rejections.length ? { reverse_rejections: true } : {}), ...policyOptions(orphan) }
+      : undefined;
     let result: DecisionResult;
     try {
       result = await backend.setDecisions(target, [mark], options);
     } catch (failure) {
+      const stranded = orphansNeedingDecision(failure);
+      if (stranded) {
+        // The fallback for a write no preview caught, and for a policy the API refused: nothing was stored.
+        let preview: DecisionPreview | undefined;
+        try { preview = await backend.previewDecisions(target, request); } catch { /* the dialog shows no count */ }
+        if (rememberedApplies(rememberedOrphanPolicy, stranded, guard, preview?.cascade ?? cascadeOfError(failure)) && !orphan) {
+          return writeSingle(target, item, mark, previous, preview && describe(preview), onSaved, { policy: rememberedOrphanPolicy });
+        }
+        return hold(stranded, preview, { cascade: cascadeOfError(failure), ...(orphan ? { again: "policy_refused" as const } : {}) });
+      }
+      if (orphan && prompt) {
+        const problem = orphanProblem(failure);
+        if (problem) {
+          setOrphanPrompt((open) => open && { ...open, problem });
+          if (problem.kind === "retry") await settle();
+          return { status: "confirm" };
+        }
+        if (isHeadMovedError(failure)) {
+          // Never a second write on a moved draft: count again and ask again.
+          target = adopt(failure, target);
+          const preview = await backend.previewDecisions(target, request);
+          if (preview.orphans?.length) return hold(preview.orphans, preview, { again: "refs_moved" });
+          setOrphanPrompt(undefined);
+          return hasClosure(preview) ? ask(preview, "refs_moved") : writeSingle(target, item, mark, previous, undefined, onSaved);
+        }
+      }
       const reconfirm = closure && (isHeadMovedError(failure) || errorCode(failure) === "closure_rejected");
       if (reconfirm) {
         // A closure write never retries: preview against what is there now and ask again.
@@ -384,8 +546,11 @@ export function useReviewSession({
       }
     }
     setConfirmation(undefined);
+    setOrphanPrompt(undefined);
+    adoptOwnHead(result, target);
+    if (orphan) orphanWrite.current = { choice: orphan, updated: result.updated };
     const label = `${VERBS[mark.decision].toLowerCase()} ${changeSummary(item)}`;
-    const canUndo = !needsRenewal(item.decision) && !result.closure_applied;
+    const canUndo = !needsRenewal(item.decision) && !result.closure_applied && !orphan;
     setUndoStack((entries) => canUndo
       ? [...entries.slice(-49), { label, marks: [previous], expected: [mark], snapshot: JSON.stringify([pairKey, target.base_sha, target.head_sha]) }]
       : []);
@@ -396,11 +561,40 @@ export function useReviewSession({
   async function decide(item: CompareItem, decision: CompareDecision | null): Promise<ReviewOutcome> {
     const previous = recoverMark(item);
     const mark: DecisionMark = { ...previous, decision: decision ?? "pending", edited_value: decision === "accepted" ? previous.edited_value : null };
+    orphanWrite.current = undefined;
     const outcome = await run((current) => writeSingle(current, item, mark, previous), "Could not save the decision.");
     if (outcome?.status === "saved") {
       const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decision on";
-      announce(`${verb}: ${changeSummary(item)}.`);
+      // A remembered orphan policy answered without a dialog; say what it did.
+      const auto = orphanWrite.current as { choice: OrphanChoice; updated: number } | undefined;
+      announce(auto
+        ? `${verb}: ${changeSummary(item)}. Your saved choice for classes without a parent applied; ${countLabel(auto.updated, "change")} decided.`
+        : `${verb}: ${changeSummary(item)}.`);
     }
+    return outcome ?? { status: "blocked" };
+  }
+
+  /**
+   * Give a "Needs parent" class a parent. The API moves a class as part of accepting
+   * it, so this previews that acceptance and opens the same dialog the accept would.
+   */
+  async function chooseParent(item: CompareItem): Promise<ReviewOutcome> {
+    const previous = recoverMark(item);
+    const mark: DecisionMark = { ...previous, decision: "accepted" };
+    const outcome = await run(async (current): Promise<ReviewOutcome> => {
+      const request = { decision: "accepted" as const, change_ids: [item.change_id] };
+      const previewed = await previewAt(current, request);
+      const orphans = previewed.preview.orphans ?? [];
+      if (!orphans.length) {
+        await settle();
+        announce(`${item.entity.label || "This class"} already has a parent.`);
+        return { status: "blocked" };
+      }
+      return askOrphans(previewed.pair, orphans, { mark, previous }, {
+        kind: "single", decision: "accepted", item,
+        confirmation: { kind: "single", decision: "accepted", preview: previewed.preview, item, mark, overwrite: false, undoable: false },
+      });
+    }, "Could not load the parent choices.");
     return outcome ?? { status: "blocked" };
   }
 
@@ -425,9 +619,13 @@ export function useReviewSession({
     return { filters: scope, overwrite };
   }
 
-  async function writeBulk(current: ComparePair, alive: () => boolean, decision: CompareDecision, options: BulkOptions, confirmed?: ReviewConfirmation): Promise<ReviewOutcome> {
+  async function writeBulk(
+    current: ComparePair, alive: () => boolean, decision: CompareDecision, options: BulkOptions,
+    confirmed?: ReviewConfirmation, orphan: OrphanChoice | undefined = confirmed?.orphan, prompt?: OrphanPrompt,
+  ): Promise<ReviewOutcome> {
     const { filters: scope, overwrite } = bulkRequest(decision, options);
     const request = { decision, filters: scope, overwrite };
+    const guard: OrphanGuard = decision === "accepted" ? "accept" : "reject";
     const describe = (preview: DecisionPreview, again?: ReviewConfirmation["again"]): ReviewConfirmation => ({
       kind: "bulk", decision, preview, filters: scope, overwrite, again, undoable: options.undoable === true,
       scope: describeFilters({ ...filters, ...scope, entity: [...(scope.entity ?? [])] } as NormalizedCompareFilters),
@@ -439,7 +637,10 @@ export function useReviewSession({
       target = previewed.pair;
       preview = previewed.preview;
       if (!alive()) return { status: "blocked" };
-      const quiet = options.preconfirmed && !previewed.moved && !hasClosure(preview) && (!overwrite || decision === "pending");
+      // The orphan dialog was the confirmation; only a moved draft asks again.
+      const quiet = orphan
+        ? !previewed.moved
+        : options.preconfirmed && !previewed.moved && !hasClosure(preview) && (!overwrite || decision === "pending");
       if (!quiet) {
         // The confirmation counts decisions, as the tree row that offered it does.
         let moveDelta = 0;
@@ -448,8 +649,22 @@ export function useReviewSession({
           moveDelta = (await loadMoveAdjustment(backend, target, covered)).total;
         } catch { /* the confirmation falls back to the item count */ }
         if (!alive()) return { status: "blocked" };
-        setConfirmation({ ...describe(preview, previewed.moved ? "refs_moved" : undefined), moveDelta });
+        const pending = { ...describe(preview, previewed.moved ? "refs_moved" : undefined), moveDelta };
+        const orphans = preview.orphans ?? [];
+        // One question for the whole batch, before anything is written.
+        if (orphans.length && (orphan || !rememberedApplies(rememberedOrphanPolicy, orphans, guard, preview.cascade))) {
+          return askOrphans(target, orphans, { options }, { kind: "bulk", decision, confirmation: pending, ...(orphan ? { again: "refs_moved" as const } : {}) });
+        }
+        setOrphanPrompt(undefined);
+        setConfirmation(orphans.length ? { ...pending, orphan: { policy: rememberedOrphanPolicy! } } : pending);
         return { status: "confirm" };
+      }
+      const orphans = preview.orphans ?? [];
+      if (orphans.length && !orphan) {
+        if (!rememberedApplies(rememberedOrphanPolicy, orphans, guard, preview.cascade)) {
+          return askOrphans(target, orphans, { options }, { kind: "bulk", decision, confirmation: describe(preview) });
+        }
+        orphan = { policy: rememberedOrphanPolicy };
       }
     }
 
@@ -471,16 +686,41 @@ export function useReviewSession({
       result = await backend.setDecisionsByFilter(target, decision, scope, {
         ...(overwrite ? { overwrite: true, expected_count: preview.will_overwrite } : {}),
         ...(preview.reverses_rejections.length ? { reverse_rejections: true } : {}),
+        ...policyOptions(orphan),
       });
     } catch (failure) {
       const moved = isHeadMovedError(failure);
       const code = errorCode(failure);
+      const stranded = orphansNeedingDecision(failure);
+      if (stranded) {
+        // Nothing was stored. Count again and ask, even if a remembered policy was refused.
+        let again: DecisionPreview | undefined;
+        try { again = await backend.previewDecisions(target, request); } catch { /* the dialog shows no count */ }
+        return askOrphans(target, stranded, { options }, {
+          kind: "bulk", decision, confirmation: again && { ...describe(again), moveDelta: confirmed?.moveDelta }, cascade: cascadeOfError(failure),
+          ...(orphan ? { again: "policy_refused" as const } : {}),
+        });
+      }
+      const problem = orphan && prompt ? orphanProblem(failure) : undefined;
+      if (problem) {
+        setOrphanPrompt((open) => open && { ...open, problem });
+        if (problem.kind === "retry") await settle();
+        return { status: "confirm" };
+      }
       if (moved || code === "count_mismatch" || code === "closure_rejected") {
         // Never a second bulk write: count again and let the reviewer decide.
         const previewed = await previewAt(moved ? adopt(failure, target) : target, request);
-        setConfirmation(describe(previewed.preview, moved ? "refs_moved" : code === "count_mismatch" ? "count_changed" : "closure_changed"));
+        const again = moved ? "refs_moved" : code === "count_mismatch" ? "count_changed" : "closure_changed";
+        if (previewed.preview.orphans?.length) {
+          return askOrphans(previewed.pair, previewed.preview.orphans, { options }, {
+            kind: "bulk", decision, confirmation: describe(previewed.preview, again), ...(moved ? { again: "refs_moved" as const } : {}),
+          });
+        }
+        setOrphanPrompt(undefined);
+        setConfirmation(describe(previewed.preview, again));
         return { status: "confirm" };
       }
+      setOrphanPrompt(undefined);
       // Report how far the write got, so the reviewer knows what a retry still covers.
       let remaining = preview.will_change;
       try {
@@ -495,6 +735,8 @@ export function useReviewSession({
       return { status: "error" };
     }
     setConfirmation(undefined);
+    setOrphanPrompt(undefined);
+    adoptOwnHead(result, target);
     await settle();
     if (!alive()) return { status: "blocked" };
     const total = result.updated;
@@ -502,14 +744,14 @@ export function useReviewSession({
       // Say decisions, the number the confirmation showed.
       const said = Math.max(1, total + (confirmed?.moveDelta ?? 0));
       const label = `${VERBS[decision].toLowerCase()} ${countLabel(said, "change")}${describe(preview).scope ? ` (${describe(preview).scope})` : ""}`;
-      const canUndo = options.undoable === true && marks.length === total;
+      const canUndo = options.undoable === true && marks.length === total && !orphan;
       const expected: DecisionMark[] = marks.map(({ change_id }) => ({ change_id, decision }));
       if (options.undoable) setUndoUnavailable(!canUndo);
       setUndoStack((entries) => canUndo
         ? [...entries.slice(-49), { label, marks, expected, snapshot: JSON.stringify([pairKey, target.base_sha, target.head_sha]) }]
         : []);
       const closure = result.closure_applied ? `, including ${countLabel(result.closure_applied, "linked change")}` : "";
-      announce(`${VERBS[decision]} ${countLabel(said, "change")}${closure}.`);
+      if (!prompt) announce(`${VERBS[decision]} ${countLabel(said, "change")}${closure}.`);
     } else {
       announce(decision === "pending" ? "No decisions to clear in this filter." : "No undecided changes in this filter.");
     }
@@ -542,6 +784,45 @@ export function useReviewSession({
   }
 
   const cancel = useCallback(() => setConfirmation(undefined), []);
+
+  /** Send the held write with the reviewer's answer for the classes it strands. */
+  async function resolveOrphans(choice: OrphanChoice): Promise<ReviewOutcome> {
+    const pending = orphanPrompt;
+    if (!pending) return { status: "blocked" };
+    setOrphanPrompt({ ...pending, problem: undefined });
+    const { held } = pending;
+    const outcome = await run((current, alive) => pending.kind === "bulk"
+      ? writeBulk(current, alive, pending.decision, { ...held.options, preconfirmed: true }, pending.confirmation, choice, pending)
+      : writeSingle(current, pending.item!, held.mark!, held.previous!, pending.confirmation, held.onSaved, choice, pending),
+    "Could not save the decision.");
+    if (outcome?.status === "saved") {
+      if (choice.remember && pending.guard === "reject") setRememberedOrphanPolicy(choice.policy);
+      announce(orphanAnnouncement(choice, pending.guard, pending.orphans, pending.decision, outcome.updated));
+      if (pending.kind === "single") held.onSaved?.();
+    }
+    // An error the dialog cannot fix shows in the bar; close the dialog so it is seen.
+    if (!outcome) setOrphanPrompt(undefined);
+    return outcome ?? { status: "error" };
+  }
+
+  const cancelOrphans = useCallback(() => setOrphanPrompt(undefined), []);
+  const forgetOrphanPolicy = useCallback(() => setRememberedOrphanPolicy(undefined), []);
+
+  /** The first class flagged "Needs parent", found by walking the tree's counts. */
+  async function firstNeedsParent(): Promise<string | undefined> {
+    if (!base || !head) return undefined;
+    try {
+      let parent: string | undefined;
+      for (let depth = 0; depth < 64; depth += 1) {
+        const level = await backend.tree({ base, head, kind: "class", ...(parent ? { parent } : {}) });
+        const found = level.nodes.find((node) => (node.counts.needs_parent ?? 0) > 0 && node.status !== "moved_from");
+        if (!found) return undefined;
+        if (found.counts.self_needs_parent) return found.iri;
+        parent = found.iri;
+      }
+    } catch { /* the caller says nothing was found */ }
+    return undefined;
+  }
 
   /** Retry a failed bulk action. The retry counts again and asks before writing. */
   async function retryBulk(): Promise<ReviewOutcome> {
@@ -645,13 +926,22 @@ export function useReviewSession({
       const result = await backend.createPullRequest(pair, title);
       if (activePair.current !== started) return undefined;
       setPullRequest(result);
+      setLeftOutNeedsParent(result.left_out?.needs_parent ?? 0);
       announce(`${result.already_existed ? "Updated" : "Opened"} pull request #${result.pull_request_number}.`);
       await refresh();
       return result;
     } catch (failure) {
       if (activePair.current !== started) return undefined;
       if (isHeadMovedError(failure)) adopt(failure, pair);
-      else setPullRequestError(getApiErrorMessage(failure, "Could not create the pull request."));
+      else {
+        // Apply refuses when every accepted change sits on a class without a parent.
+        const leftOut = failure instanceof ApiError && failure.status === 422 && failure.detail && typeof failure.detail === "object"
+          ? (failure.detail as { left_out?: { needs_parent?: number } }).left_out?.needs_parent ?? 0 : 0;
+        setLeftOutNeedsParent(leftOut);
+        setPullRequestError(leftOut
+          ? "No pull request yet: every accepted change sits on a class without a parent."
+          : getApiErrorMessage(failure, "Could not create the pull request."));
+      }
       return undefined;
     } finally {
       setBusy(false);
@@ -721,6 +1011,18 @@ export function useReviewSession({
       : existing,
     pullRequestError,
     setPullRequestError,
+    /** The write waiting on the reviewer's answer for the classes it would leave without a parent. */
+    orphanPrompt: orphanPrompt as OrphanPrompt | undefined,
+    resolveOrphans,
+    cancelOrphans,
+    chooseParent,
+    rememberedOrphanPolicy,
+    forgetOrphanPolicy,
+    /** Classes flagged "Needs parent"; `undefined` until counted. */
+    needsParentCount: trackRenewal ? needsParent.data : undefined,
+    firstNeedsParent,
+    /** Classes the last pull request attempt left out for lacking a parent. */
+    leftOutNeedsParent,
     refresh,
   };
 }

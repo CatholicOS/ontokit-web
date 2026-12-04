@@ -13,6 +13,8 @@ export interface GraphNodeReview {
   /** Changes on the class, and how many still wait for a decision. */
   total: number;
   undecided: number;
+  /** The class has no parent that will reach the pull request. */
+  needsParent?: boolean;
 }
 
 export interface OntologyGraphNode {

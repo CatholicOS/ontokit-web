@@ -99,6 +99,8 @@ export interface CompareItem {
   decision: CompareDecisionMark | null;
   /** Set when this proposal replaced one the reviewer had already decided. */
   supersedes?: CompareSupersedes | null;
+  /** The class has no parent that will reach the pull request; it stays out until it gets one. */
+  needs_parent?: boolean;
 }
 
 export type DecisionCounts = Partial<Record<CompareDecisionFilter, number>>;
@@ -174,11 +176,52 @@ export interface DecisionResult {
   updated: number;
   /** Marks written for dependencies and move halves the caller did not name. */
   closure_applied?: number;
+  /** Set after a `reparent` write: the draft's new head. Every later call must send it. */
+  head_sha?: string;
+}
+
+export const ORPHAN_POLICIES = ["reject_descendants", "reparent", "leave_undecided"] as const;
+/** What happens to classes a decision would leave without a parent. */
+export type OrphanPolicy = (typeof ORPHAN_POLICIES)[number];
+
+export interface OrphanParentSuggestion {
+  iri: string;
+  label: string;
+  /** "parent of the rejected class" or "parent in the base ontology". */
+  reason: string;
+}
+
+/** A class a decision would leave with no parent in the pull request. */
+export interface Orphan {
+  iri: string;
+  label: string;
+  /** The live changes on the class, in compare order. */
+  change_ids: string[];
+  /** The draft adds this class; an existing class cannot be rejected away. */
+  added_in_draft: boolean;
+  descendant_count: number;
+  surviving_parents: string[];
+  /** Empty means the reviewer must name a parent to keep the class. */
+  suggested_parents: OrphanParentSuggestion[];
+}
+
+/** What "reject the children too" adds to a rejection. A newer API reports it; an older one leaves it out. */
+export interface OrphanCascade {
+  /** Changes the cascade rejects beyond the previewed write. */
+  changes: number;
+  /** Decisions among them the cascade would overturn. */
+  will_overwrite?: { accepted?: number; rejected?: number };
 }
 
 export interface DecisionWriteOptions {
   /** Let an accept flip the rejected added classes it depends on. */
   reverse_rejections?: boolean;
+  /** Required when the write would orphan classes; without it the API answers 409 `orphans_need_decision`. */
+  orphan_policy?: OrphanPolicy;
+  /** With `reparent` only: one parent for every orphan. Omit to use each orphan's first suggestion. */
+  orphan_parent?: string;
+  /** Let `reject_descendants` overturn changes the reviewer already accepted on the children. */
+  overwrite?: boolean;
 }
 
 export interface BulkDecisionOptions extends DecisionWriteOptions {
@@ -215,6 +258,10 @@ export interface DecisionPreview {
   overrides_acceptances: Array<Pick<PreviewClosureMember, "change_id" | "iri" | "current_decision">>;
   /** How many directly selected entities have more than one parent in the head hierarchy. */
   multi_parent_entities: number;
+  /** Classes the write would leave without a parent. An older API leaves the field out. */
+  orphans?: Orphan[];
+  /** Counts for `reject_descendants`, when the API reports them. */
+  cascade?: OrphanCascade;
 }
 
 export type CompareTreeKind = "class" | "property";
@@ -234,6 +281,9 @@ export interface CompareTreeCounts {
   self_accepted?: number;
   self_rejected?: number;
   self_ai?: number;
+  /** Distinct classes in the subtree flagged "needs parent"; `self_needs_parent` is 1 on a flagged row. */
+  needs_parent?: number;
+  self_needs_parent?: number;
 }
 
 export interface CompareTreeNode {
@@ -299,7 +349,7 @@ export interface ReviseResult {
   supersedes: { change_id: string; decision: CompareDecision | null } | null;
 }
 
-export type ApplyLeftOutReason = "undecided" | "stale" | "superseded" | "dependency_left_out";
+export type ApplyLeftOutReason = "undecided" | "stale" | "superseded" | "dependency_left_out" | "needs_parent";
 
 export interface StoredDecision extends Omit<CompareDecisionMark, "user_id"> {
   change_id: string;
