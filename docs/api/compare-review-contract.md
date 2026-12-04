@@ -39,7 +39,9 @@ Apply requires a Turtle project, a base branch, at least one accepted change,
 and acceptance of required new entities. Missing dependencies return 422
 with `detail.missing_entity_changes`. Other 422s cover invalid input and
 incompatible edits. Project access and missing refs or history can produce
-401, 403, or 404. Large comparisons or uploads can produce 413. Draft intake rejects
+401, 403, or 404. Large comparisons or uploads can produce 413. The server caps RDF input at
+50 MiB and a serialized compare page at 8 MiB. The page can retry at a smaller
+limit when the response itself is too large. Draft intake rejects
 unsupported file media types with 415 and
 can produce 429 for the daily AI limit, and draft and apply branch creation
 can produce 503 on failure.

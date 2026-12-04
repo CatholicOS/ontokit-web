@@ -49,6 +49,11 @@ function recoverMark(item: CompareItem): DecisionMark {
   };
 }
 
+function isOversizedPage(error: unknown) {
+  return error instanceof ApiError && error.status === 413
+    && typeof error.detail === "string" && error.detail.includes("smaller page");
+}
+
 function groupByEntity(items: CompareItem[]) {
   const groups: Array<{ iri: string; items: CompareItem[] }> = [];
   for (const item of items) {
@@ -83,14 +88,15 @@ export default function ComparePage() {
     Object.fromEntries(FILTER_KEYS.map((key) => [key, searchParams.getAll(key)])) as CompareFilters,
   ), [searchParams]);
   const pairKey = JSON.stringify([id, viewer, base, head]);
-  const filterKey = JSON.stringify([pairKey, filters]);
+  const [pageSize, setPageSize] = useState(COMPARE_PAGE_SIZE);
+  const filterKey = JSON.stringify([pairKey, filters, pageSize]);
 
   const [cursors, setCursors] = useState<{ key: string; stack: Array<string | undefined> }>({ key: filterKey, stack: [undefined] });
   const stack = cursors.key === filterKey ? cursors.stack : [undefined];
   if (cursors.key !== filterKey) setCursors({ key: filterKey, stack: [undefined] });
   const cursor = stack.at(-1);
   const sameRefs = !!base && base === head;
-  const query = base && head && !sameRefs ? { base, head, ...filters, cursor, limit: COMPARE_PAGE_SIZE } : undefined;
+  const query = base && head && !sameRefs ? { base, head, ...filters, cursor, limit: pageSize } : undefined;
   const compare = useCompare(id, backend, query, viewer);
   const data = compare.data && compare.data.base === base && compare.data.head === head ? compare.data : undefined;
   const pair: ComparePair | undefined = data && { base: data.base, head: data.head, base_sha: data.base_sha, head_sha: data.head_sha };
@@ -99,6 +105,7 @@ export default function ComparePage() {
   const [announcement, setAnnouncement] = useState("");
   const [headMoved, setHeadMoved] = useState(false);
   const [actionError, setActionError] = useState<string>();
+  const [undoUnavailable, setUndoUnavailable] = useState(false);
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string>();
@@ -156,6 +163,7 @@ export default function ComparePage() {
   if (statePair !== pairKey) {
     setStatePair(pairKey);
     setAnnouncement("");
+    setUndoUnavailable(false);
     setUndoStack([]);
     setSelected(new Set());
     setFresh(new Set());
@@ -206,6 +214,7 @@ export default function ComparePage() {
     if (!pair || actionsBlocked) return undefined;
     setBusy(true);
     setActionError(undefined);
+    setUndoUnavailable(false);
     try {
       const result = await action();
       if (activePair.current === pairContext && filters.decision.length) {
@@ -252,13 +261,17 @@ export default function ComparePage() {
     const result = await run(async () => {
       let marks: DecisionMark[] = [];
       if (data!.total <= MAX_DECISION_BATCH) {
-        const snapshot = await backend.compare({ ...filters, base: pair!.base, head: pair!.head, limit: MAX_DECISION_BATCH });
-        if (activePair.current !== pairContext) return undefined;
-        if (snapshot.base_sha === pair!.base_sha && snapshot.head_sha === pair!.head_sha && !snapshot.next_cursor
-          && !snapshot.items.some((item) => item.decision?.stale)) {
-          marks = snapshot.items.map(recoverMark);
+        try {
+          const snapshot = await backend.compare({ ...filters, base: pair!.base, head: pair!.head, limit: data!.total });
+          if (snapshot.base_sha === pair!.base_sha && snapshot.head_sha === pair!.head_sha && !snapshot.next_cursor
+            && !snapshot.items.some((item) => item.decision?.stale)) {
+            marks = snapshot.items.map(recoverMark);
+          }
+        } catch (error) {
+          if (!isOversizedPage(error)) throw error;
         }
       }
+      if (activePair.current !== pairContext) return undefined;
       const response = await backend.setDecisionsByFilter(pair!, decision ?? "pending", filters);
       return { ...response, marks };
     }, "Could not apply the bulk decision.");
@@ -266,7 +279,9 @@ export default function ComparePage() {
     const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decisions on";
     const label = `${verb.toLowerCase()} ${countLabel(result.updated, "change")}${scope ? ` (${scope})` : ""}`;
     const expected: DecisionMark[] = result.marks.map(({ change_id }) => ({ change_id, decision: decision ?? "pending" }));
-    setUndoStack((entries) => result.marks.length === result.updated
+    const canUndo = result.marks.length === result.updated;
+    setUndoUnavailable(!canUndo);
+    setUndoStack((entries) => canUndo
       ? [...entries.slice(-49), { label, marks: result.marks, expected, snapshot }]
       : []);
     setAnnouncement(`${verb} ${countLabel(result.updated, "change")}.`);
@@ -410,7 +425,10 @@ export default function ComparePage() {
   const refs = refsQuery.data?.refs ?? [];
   const error = compare.error;
   const notFound = error instanceof ApiError && (error.status === 404 || error.status === 422);
-  const pageStart = (stack.length - 1) * COMPARE_PAGE_SIZE;
+  const oversized = error instanceof ApiError && error.status === 413;
+  const canShrinkPage = isOversizedPage(error) && pageSize > 1;
+  const shrinkPage = () => setPageSize((size) => Math.max(1, Math.floor(size / 2)));
+  const pageStart = (stack.length - 1) * pageSize;
   const counts = data?.summary.by_decision;
   const status = !query ? "" : compare.isLoading ? "Loading changes." : compare.isError && !data ? "Failed to load changes." : announcement;
 
@@ -466,11 +484,14 @@ export default function ComparePage() {
         )}
         {data && compare.isError && !needsReload && (
           <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-red-300 p-4 text-sm text-red-800 dark:border-red-700 dark:text-red-300">
-            <span className="flex-1">Could not refresh changes. Retry before saving a decision.</span>
-            <Button type="button" size="sm" variant="outline" disabled={compare.isFetching} onClick={() => void compare.refetch()}>
-              Retry refresh
+            <span className="flex-1">{oversized ? error.userMessage : "Could not refresh changes. Retry before saving a decision."}</span>
+            <Button type="button" size="sm" variant="outline" disabled={compare.isFetching} onClick={canShrinkPage ? shrinkPage : () => void compare.refetch()}>
+              {canShrinkPage ? "Try smaller page" : "Retry refresh"}
             </Button>
           </div>
+        )}
+        {undoUnavailable && (
+          <p role="status" className="text-sm text-slate-700 dark:text-slate-300">Undo is unavailable for this batch.</p>
         )}
         {actionError && (
           <p role="alert" className="flex items-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
@@ -504,8 +525,10 @@ export default function ComparePage() {
               <AlertTriangle aria-hidden="true" className="h-4 w-4" />
               {notFound ? "These branches could not be compared" : "Failed to load changes"}
             </p>
-            {notFound && <p className="text-sm text-slate-600 dark:text-slate-400">{getApiErrorMessage(error, "Check that both branches still exist.")}</p>}
-            <Button type="button" size="sm" onClick={() => void compare.refetch()}>Retry</Button>
+            {(notFound || oversized) && <p className="text-sm text-slate-600 dark:text-slate-400">{getApiErrorMessage(error, "Check that both branches still exist.")}</p>}
+            <Button type="button" size="sm" onClick={canShrinkPage ? shrinkPage : () => void compare.refetch()}>
+              {canShrinkPage ? "Try smaller page" : "Retry"}
+            </Button>
           </div>
         ) : (
           <>
@@ -643,7 +666,7 @@ export default function ComparePage() {
                     Previous
                   </Button>
                   <span className="text-sm text-slate-600 dark:text-slate-400">
-                    Page {stack.length.toLocaleString("en-US")} of {Math.max(1, Math.ceil(data.total / COMPARE_PAGE_SIZE)).toLocaleString("en-US")}
+                    Page {stack.length.toLocaleString("en-US")} of {Math.max(1, Math.ceil(data.total / pageSize)).toLocaleString("en-US")}
                   </span>
                   <Button
                     type="button"

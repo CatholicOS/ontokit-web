@@ -45,6 +45,7 @@ vi.mock("@/lib/hooks/useCompare", async (importOriginal) => {
 let client: QueryClient;
 let backend: CompareBackend;
 let failCompare: number | undefined;
+let maxApiPageSize: number | undefined;
 let failApply: string | undefined;
 let reviewRole: string;
 let applyGate: Promise<void> | undefined;
@@ -76,6 +77,9 @@ function stubApi() {
     if (path === "/compare") {
       if (failCompare) return new Response("boom", { status: failCompare });
       const params = url.searchParams;
+      if (maxApiPageSize && Number(params.get("limit")) > maxApiPageSize) {
+        return json({ detail: "The compare response exceeds 8 MiB. Request a smaller page or narrower filters." }, 413);
+      }
       return toResponse(() => (params.get("head") === alternateHead ? alternate : backend).compare({
         base: params.get("base")!, head: params.get("head")!, cursor: params.get("cursor") ?? undefined,
         limit: Number(params.get("limit")) || undefined,
@@ -133,6 +137,7 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   backend = createFixtureBackend({ items: buildDemoItems() });
   failCompare = undefined;
+  maxApiPageSize = undefined;
   failApply = undefined;
   applyGate = undefined;
   stubApi();
@@ -596,6 +601,32 @@ describe("Compare page", () => {
     await user.click(screen.getByRole("button", { name: "Create with 1 change" }));
     expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining(failApply));
     expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
+  });
+
+  it("recovers from an oversized response with smaller cursor pages", async () => {
+    const user = userEvent.setup();
+    backend = createFixtureBackend({ items: buildLargeItems(101) });
+    maxApiPageSize = 50;
+    renderPage();
+    expect(await screen.findByText(/The compare response exceeds 8 MiB/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Try smaller page" }));
+    await screen.findByText("1–50 of 101 matching changes");
+    expect(screen.getAllByRole("listitem")).toHaveLength(50);
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("51–100 of 101 matching changes");
+    expect(screen.getByText("Page 2 of 3")).toBeTruthy();
+  });
+
+  it("still applies bulk decisions when the optional undo snapshot exceeds the response cap", async () => {
+    const user = userEvent.setup();
+    backend = createFixtureBackend({ items: buildLargeItems(101) });
+    maxApiPageSize = 100;
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "Accept all (101)" }));
+    await user.click(screen.getByRole("button", { name: "Accept 101 changes" }));
+    await waitFor(() => expect(count()).toContain("101 accepted"));
+    expect(await screen.findByText(/Undo is unavailable for this batch/)).toBeTruthy();
   });
 
   it("explains a failed background refresh and lets the reviewer retry", async () => {
