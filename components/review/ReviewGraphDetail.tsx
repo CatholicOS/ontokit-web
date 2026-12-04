@@ -64,6 +64,8 @@ export function usePhoneGraphHeight(pane: RefObject<HTMLElement | null>, enabled
   }, [pane, enabled]);
 }
 
+const TAB_STOPS = "a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
 /**
  * The class the review graph selects, beside the canvas. On a wide screen it is
  * a column next to the graph. On a phone it is a sheet docked to the bottom of
@@ -91,6 +93,16 @@ export function ReviewGraphDetail({ docked, iri, label, children }: {
 
   const name = label || "Selected class";
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    // The open phone sheet covers the page behind a scrim, so Tab stays inside it.
+    // A dialog opened from the sheet traps focus itself.
+    if (event.key === "Tab" && open && handle.current?.offsetParent && !(event.target as HTMLElement).closest("[role='dialog']")) {
+      const stops = [...event.currentTarget.querySelectorAll<HTMLElement>(TAB_STOPS)].filter((element) => element.offsetParent !== null);
+      const first = stops[0];
+      const last = stops[stops.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      return;
+    }
     // Escape closes the sheet, unless a field inside is using it to cancel an edit.
     if (event.key !== "Escape" || !open || event.defaultPrevented || !handle.current?.offsetParent) return;
     if ((event.target as HTMLElement).closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']")) return;

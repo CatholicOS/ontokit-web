@@ -49,6 +49,28 @@ describe("inline change row", () => {
     review.focusRequest = 0;
   });
 
+  it("does not take focus again when it mounts after its step was already answered", () => {
+    const item = buildDemoItems()[0];
+    const shared = review as typeof review & { focusServed?: { current: number } };
+    shared.focusServed = { current: 0 };
+    review.current = item;
+    review.focusRequest = 1;
+    // Next landed here: the row that mounts takes focus once.
+    const first = render(<ReviewChangeRow item={item} />, { wrapper: TooltipProvider });
+    expect(document.activeElement).toBe(screen.getByRole("group"));
+    first.unmount();
+    // The reviewer went to the tree and came back to this class: focus stays where they are.
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    elsewhere.focus();
+    const again = render(<ReviewChangeRow item={item} />, { wrapper: TooltipProvider });
+    expect(document.activeElement).toBe(elsewhere);
+    again.unmount();
+    elsewhere.remove();
+    delete shared.focusServed;
+    review.focusRequest = 0;
+    review.current = undefined;
+  });
+
   it("offers only decision actions on a literal removal, even with AI origin", () => {
     const proposal = buildDemoItems()[0];
     const item: CompareItem = { ...proposal, change_type: "label_removed", before: proposal.after, after: null };

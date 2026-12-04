@@ -80,13 +80,17 @@ export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: Comp
   const active = currentId === item.change_id || (move?.some((parent) => parent.change_id === currentId) ?? false);
   // Only Previous and Next move focus here. A row the reviewer reaches by pointer or Tab already
   // has focus where they put it; pulling it to the row mid-click scrolls the control away.
+  // The provider remembers which step was answered: a row that mounts again later (the reviewer
+  // came back to this class from the tree) must not pull focus out of the tree.
   const lastFocus = useRef(active ? 0 : focusRequest);
+  const ownServed = useRef(0);
+  const served = review?.focusServed ?? ownServed;
   useEffect(() => {
-    if (active && lastFocus.current < focusRequest && row.current) {
+    if (active && lastFocus.current < focusRequest && served.current < focusRequest && row.current) {
       row.current.focus();
-      if (document.activeElement === row.current) lastFocus.current = focusRequest;
+      if (document.activeElement === row.current) lastFocus.current = served.current = focusRequest;
     }
-  }, [active, focusRequest]);
+  }, [active, focusRequest, served]);
 
   useEffect(() => () => {
     if (ownsPendingEdit.current) setPendingEdit?.(undefined);

@@ -167,7 +167,7 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
                 "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-sm font-medium max-md:h-11", focusRing,
                 renewalOn
                   ? "border-amber-700 bg-amber-700 text-white"
-                  : "border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-100",
+                  : "border-amber-400 bg-amber-50 text-amber-950 hover:bg-amber-100 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-100 dark:hover:bg-amber-900/60",
               )}
             >
               <History aria-hidden="true" className="h-4 w-4" />

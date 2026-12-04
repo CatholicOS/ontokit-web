@@ -24,6 +24,29 @@ describe("ReviewGraphDetail", () => {
     expect(region.getAttribute("data-sheet")).toBe("open");
   });
 
+  it("keeps Tab inside the open phone sheet", () => {
+    // jsdom lays nothing out; the sheet reads `offsetParent` to tell the phone layout and visible controls.
+    const layout = vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockReturnValue(document.body);
+    render(
+      <>
+        <button type="button">Behind the scrim</button>
+        <ReviewGraphDetail docked iri="urn:a" label="Court"><button type="button">Accept</button></ReviewGraphDetail>
+      </>,
+    );
+    const handle = screen.getByRole("button", { name: "Show changes on Court" });
+    fireEvent.click(handle);
+    const accept = screen.getByRole("button", { name: "Accept" });
+    accept.focus();
+    expect(fireEvent.keyDown(accept, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(handle);
+    expect(fireEvent.keyDown(handle, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement).toBe(accept);
+    // Between the ends the browser moves focus itself.
+    handle.focus();
+    expect(fireEvent.keyDown(handle, { key: "Tab" })).toBe(true);
+    layout.mockRestore();
+  });
+
   it("closes when the selection moves to another class", () => {
     const { rerender } = render(<ReviewGraphDetail docked iri="urn:a" label="Court"><p>detail</p></ReviewGraphDetail>);
     fireEvent.click(screen.getByRole("button", { name: "Show changes on Court" }));
