@@ -37,7 +37,7 @@ import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
 
 const FILTER_KEYS = ["change_type", "language", "origin", "entity_type", "decision"] as const;
 
-interface UndoEntry { label: string; marks: DecisionMark[] }
+interface UndoEntry { label: string; marks: DecisionMark[]; snapshot: string }
 
 function recoverMark(item: CompareItem): DecisionMark {
   return {
@@ -105,6 +105,11 @@ export default function ComparePage() {
   const [prError, setPrError] = useState<string>();
   const [activeIndex, setActiveIndex] = useState(0);
   const [showKeys, setShowKeys] = useState(false);
+  const cursorExpired = !!cursor && compare.error instanceof ApiError && compare.error.status === 409;
+  const needsReload = headMoved || cursorExpired;
+  const snapshot = JSON.stringify([id, base, head, pair?.base_sha, pair?.head_sha]);
+  const currentUndo = undoStack.at(-1)?.snapshot === snapshot ? undoStack.at(-1) : undefined;
+  const actionsBlocked = busy || needsReload || compare.isFetching || compare.isError || compare.isPlaceholderData;
   const rowRefs = useRef<Array<HTMLLIElement | null>>([]);
   const listHeading = useRef<HTMLHeadingElement>(null);
 
@@ -114,7 +119,7 @@ export default function ComparePage() {
   const hasFilters = FILTER_KEYS.some((key) => filters[key].length > 0);
 
   // A new compare pair or filter set starts review state fresh.
-  const pairKey = `${base}…${head}`;
+  const pairKey = JSON.stringify([id, base, head]);
   const [statePair, setStatePair] = useState(pairKey);
   if (statePair !== pairKey) {
     setStatePair(pairKey);
@@ -123,6 +128,10 @@ export default function ComparePage() {
     setFresh(new Set());
     setPrResult(undefined);
     setHeadMoved(false);
+    setEditing(undefined);
+    setActionError(undefined);
+    setPrError(undefined);
+    setReviseError(undefined);
   }
   useEffect(() => { setActiveIndex(0); }, [filterKey, cursor]);
 
@@ -161,7 +170,7 @@ export default function ComparePage() {
   }, []);
 
   async function run<T>(action: () => Promise<T>, fallback: string) {
-    if (!pair || busy || headMoved || compare.isPlaceholderData) return undefined;
+    if (!pair || actionsBlocked) return undefined;
     setBusy(true);
     setActionError(undefined);
     try {
@@ -183,7 +192,7 @@ export default function ComparePage() {
     if (!result) return;
     const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decision on";
     const label = `${verb.toLowerCase()} ${changeSummary(item)}`;
-    setUndoStack((entries) => [...entries.slice(-49), { label, marks: [previous] }]);
+    setUndoStack((entries) => item.decision?.stale ? [] : [...entries.slice(-49), { label, marks: [previous], snapshot }]);
     setAnnouncement(`${verb}: ${changeSummary(item)}.`);
   }
 
@@ -194,7 +203,7 @@ export default function ComparePage() {
     if (!result) return;
     setEditing(undefined);
     const label = value === null ? `restored AI value on ${changeSummary(item)}` : `edited ${changeSummary(item)}`;
-    setUndoStack((entries) => [...entries.slice(-49), { label, marks: [previous] }]);
+    setUndoStack((entries) => item.decision?.stale ? [] : [...entries.slice(-49), { label, marks: [previous], snapshot }]);
     setAnnouncement(value === null ? `Restored the AI value: ${changeSummary(item)}.` : `Saved your edit: ${changeSummary(item)}. Accepted your replacement.`);
     rowRefs.current[items.indexOf(item)]?.focus();
   }
@@ -204,7 +213,8 @@ export default function ComparePage() {
       let marks: DecisionMark[] = [];
       if (data!.total <= MAX_DECISION_BATCH) {
         const snapshot = await backend.compare({ ...filters, base: pair!.base, head: pair!.head, limit: MAX_DECISION_BATCH });
-        if (snapshot.base_sha === pair!.base_sha && snapshot.head_sha === pair!.head_sha && !snapshot.next_cursor) {
+        if (snapshot.base_sha === pair!.base_sha && snapshot.head_sha === pair!.head_sha && !snapshot.next_cursor
+          && !snapshot.items.some((item) => item.decision?.stale)) {
           marks = snapshot.items.map(recoverMark);
         }
       }
@@ -214,12 +224,12 @@ export default function ComparePage() {
     if (!result || !result.updated) return;
     const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decisions on";
     const label = `${verb.toLowerCase()} ${countLabel(result.updated, "change")}${scope ? ` (${scope})` : ""}`;
-    setUndoStack((entries) => result.marks.length === result.updated ? [...entries.slice(-49), { label, marks: result.marks }] : []);
+    setUndoStack((entries) => result.marks.length === result.updated ? [...entries.slice(-49), { label, marks: result.marks, snapshot }] : []);
     setAnnouncement(`${verb} ${countLabel(result.updated, "change")}.`);
   }
 
   async function undo() {
-    const entry = undoStack.at(-1);
+    const entry = currentUndo;
     if (!entry) return;
     const result = await run(() => backend.setDecisions(pair!, entry.marks), "Could not undo.");
     if (!result) return;
@@ -229,14 +239,14 @@ export default function ComparePage() {
 
   async function revise(instruction: string) {
     setReviseError(undefined);
-    if (!pair || busy || headMoved || compare.isPlaceholderData || !backend.requestRevision) return false;
+    if (!pair || actionsBlocked || !backend.requestRevision) return false;
     setBusy(true);
     try {
       const result = await backend.requestRevision(pair, [...selected], instruction);
       setFresh(new Set(result.items.map((item) => item.change_id)));
       setSelected(new Set());
       setUndoStack([]);
-      await compare.refetch();
+      await restartComparison();
       setAnnouncement(`AI revised ${countLabel(result.items.length, "change")} in batch ${result.batch_id}. Review the new proposals.`);
       return true;
     } catch (error) {
@@ -250,9 +260,22 @@ export default function ComparePage() {
 
   async function createPullRequest(title: string) {
     setPrError(undefined);
-    if (!pair || busy || headMoved || compare.isPlaceholderData) return;
+    if (!pair || actionsBlocked) return;
     setBusy(true);
     try {
+      const stored = await backend.listDecisions(pair);
+      if (stored.base_sha !== pair.base_sha || stored.head_sha !== pair.head_sha) {
+        setHeadMoved(true);
+        return;
+      }
+      const staleAccepted = stored.items.filter((mark) =>
+        !mark.orphaned && mark.decision === "accepted"
+        && (mark.stale || mark.head_sha !== pair.head_sha || mark.base_sha !== pair.base_sha),
+      ).length;
+      if (staleAccepted) {
+        setPrError(`Review ${countLabel(staleAccepted, "previously accepted change")} from older refs before creating the pull request. Open the Accepted filter, then accept again or reject. For a moved base, clear the marks before accepting again.`);
+        return;
+      }
       const result = await backend.createPullRequest(pair, title);
       setPrResult(result);
       setAnnouncement(`Created pull request #${result.pull_request_number}.`);
@@ -264,11 +287,26 @@ export default function ComparePage() {
     }
   }
 
-  function reloadAfterMove() {
-    setHeadMoved(false);
+  async function restartComparison() {
+    await queryClient.invalidateQueries({ queryKey: [...compareKey(id), "diff"], refetchType: "none" });
+    setCursors({ key: filterKey, stack: [undefined] });
+    if (!cursor) await compare.refetch();
+  }
+
+  async function reloadAfterMove() {
+    if (busy) return;
+    setBusy(true);
     setUndoStack([]);
     setSelected(new Set());
-    void compare.refetch();
+    setEditing(undefined);
+    setPrError(undefined);
+    setActionError(undefined);
+    try {
+      await restartComparison();
+    } finally {
+      setHeadMoved(false);
+      setBusy(false);
+    }
   }
 
   function toggleSelect(item: CompareItem) {
@@ -296,9 +334,9 @@ export default function ComparePage() {
       if (key === "Home") { focusRow(0); return true; }
       if (key === "End") { focusRow(items.length - 1); return true; }
       if (event.target !== event.currentTarget) return false;
-      if (key === "a") { void decide(item, item.decision?.decision === "accepted" ? null : "accepted"); return true; }
-      if (key === "r") { void decide(item, item.decision?.decision === "rejected" ? null : "rejected"); return true; }
-      if (key === "e" && isEditable(item)) { setEditing(item.change_id); return true; }
+      if (key === "a") { void decide(item, item.decision?.decision === "accepted" && !item.decision.stale ? null : "accepted"); return true; }
+      if (key === "r") { void decide(item, item.decision?.decision === "rejected" && !item.decision.stale ? null : "rejected"); return true; }
+      if (key === "e" && !actionsBlocked && isEditable(item)) { setEditing(item.change_id); return true; }
       if (key === "x" || key === " ") { toggleSelect(item); return true; }
       if (key === "u") { void undo(); return true; }
       return false;
@@ -354,11 +392,11 @@ export default function ComparePage() {
 
         <p role="status" aria-live="polite" className="sr-only">{status}</p>
 
-        {headMoved && (
+        {needsReload && (
           <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-400 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
             <AlertTriangle aria-hidden="true" className="h-4 w-4" />
-            <span className="flex-1">The draft changed since you loaded it. Your saved decisions stay; reload to review the latest changes.</span>
-            <Button type="button" size="sm" onClick={reloadAfterMove} className="gap-1"><RefreshCw aria-hidden="true" className="h-4 w-4" />Reload</Button>
+            <span className="flex-1">The compared refs changed since you loaded them. Reload to review the latest changes and check earlier decisions.</span>
+            <Button type="button" size="sm" disabled={busy} onClick={() => void reloadAfterMove()} className="gap-1"><RefreshCw aria-hidden="true" className="h-4 w-4" />Reload</Button>
           </div>
         )}
         {actionError && (
@@ -378,7 +416,7 @@ export default function ComparePage() {
               {sameRefs ? "Pick a different head, such as the AI draft branch." : "The base holds the original; the head holds the draft to review."}
             </p>
           </div>
-        ) : compare.isLoading ? (
+        ) : !data && compare.isFetching ? (
           <div aria-hidden="true" className="space-y-3 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900">
             {[0, 1, 2, 3].map((row) => (
               <div key={row} className="space-y-2 border-b border-slate-100 pb-3 last:border-0 dark:border-slate-800">
@@ -387,7 +425,7 @@ export default function ComparePage() {
               </div>
             ))}
           </div>
-        ) : !data ? (
+        ) : !data && cursorExpired ? null : !data ? (
           <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
             <p className="flex items-center justify-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
               <AlertTriangle aria-hidden="true" className="h-4 w-4" />
@@ -403,15 +441,15 @@ export default function ComparePage() {
             <section aria-label="Review actions" className="z-10 space-y-3 rounded-lg sm:sticky sm:top-0 border border-slate-200 bg-white/95 p-3 shadow-xs backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95 sm:p-4">
               <div className="flex flex-wrap items-center gap-3">
                 {counts && <ReviewProgress counts={counts} />}
-                <UndoButton label={undoStack.at(-1)?.label} disabled={busy} onUndo={() => void undo()} />
+                <UndoButton label={currentUndo?.label} disabled={actionsBlocked} onUndo={() => void undo()} />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <BulkActions matching={data.total} scope={scope} disabled={busy || headMoved || compare.isPlaceholderData} onBulk={(decision) => void bulk(decision)} />
+                <BulkActions matching={data.total} scope={scope} disabled={actionsBlocked} onBulk={(decision) => void bulk(decision)} />
                 <CreatePullRequest
                   projectId={id}
                   accepted={counts?.accepted ?? 0}
                   head={data.head}
-                  busy={busy}
+                  busy={actionsBlocked}
                   result={prResult}
                   error={prError}
                   onCreate={(title) => void createPullRequest(title)}
@@ -421,7 +459,7 @@ export default function ComparePage() {
 
             {revisionAvailable && <RevisePanel
               selectedCount={selected.size}
-              busy={busy}
+              busy={actionsBlocked}
               error={reviseError}
               onSubmit={revise}
               onClear={() => setSelected(new Set())}
@@ -492,7 +530,7 @@ export default function ComparePage() {
                                 isFresh={fresh.has(item.change_id)}
                                 isSelected={selected.has(item.change_id)}
                                 isEditing={editing === item.change_id}
-                                isBusy={busy || headMoved}
+                                isBusy={actionsBlocked}
                                 tabIndex={index === activeIndex ? 0 : -1}
                                 onFocusRow={() => setActiveIndex(index)}
                                 onKeyDown={(event) => onRowKeyDown(event, item, index)}
@@ -517,7 +555,7 @@ export default function ComparePage() {
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={stack.length <= 1 || compare.isFetching}
+                    disabled={stack.length <= 1 || actionsBlocked}
                     onClick={() => { setCursors({ key: filterKey, stack: stack.slice(0, -1) }); listHeading.current?.focus(); }}
                   >
                     Previous
@@ -529,7 +567,7 @@ export default function ComparePage() {
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={!data.next_cursor || compare.isFetching}
+                    disabled={!data.next_cursor || actionsBlocked}
                     onClick={() => { setCursors({ key: filterKey, stack: [...stack, data.next_cursor ?? undefined] }); listHeading.current?.focus(); }}
                   >
                     Next

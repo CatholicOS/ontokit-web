@@ -11,7 +11,9 @@ import { demoBackend, isCompareDemoProject } from "@/lib/compare/fixtureBackend"
 export const compareKey = (projectId: string) => ["compare", projectId] as const;
 
 export function isHeadMovedError(error: unknown) {
-  return error instanceof ApiError && error.status === 409;
+  if (!(error instanceof ApiError) || error.status !== 409 || !error.detail || typeof error.detail !== "object") return false;
+  const detail = error.detail as Record<string, unknown>;
+  return typeof detail.base_sha === "string" && typeof detail.head_sha === "string";
 }
 
 export function useCompareBackend(projectId: string, accessToken?: string): CompareBackend {

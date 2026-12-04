@@ -97,6 +97,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
   const entityName = item.entity.label ?? shortIri(item.entity.iri);
   const languageText = item.language ? languageName(item.language) : null;
   const rowLabel = [typeLabel, languageText, item.property ? shortIri(item.property) : null].filter(Boolean).join(", ");
+  const stale = mark?.stale === true;
   const decisionText = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : decision === "pending" ? "Pending" : "Undecided";
 
   return (
@@ -104,7 +105,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
       ref={ref}
       tabIndex={tabIndex}
       data-change-id={item.change_id}
-      aria-label={`${rowLabel} on ${entityName}. ${decisionText}.`}
+      aria-label={`${rowLabel} on ${entityName}. ${decisionText}.${stale ? " Needs review." : ""}`}
       onFocus={(event) => { if (event.target === event.currentTarget) onFocusRow(); }}
       onKeyDown={onKeyDown}
       className={cn(
@@ -145,6 +146,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
                 Batch {item.batch_id}
               </span>
             )}
+            {stale && <span className="rounded-sm bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-900">Needs review</span>}
             {decision && (
               <span className={cn(
                 "inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 font-semibold",
@@ -242,10 +244,10 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
           type="button"
           size="sm"
           variant="outline"
-          aria-pressed={decision === "accepted"}
+          aria-pressed={decision === "accepted" && !stale}
           aria-label={`Accept: ${rowLabel} on ${entityName}`}
           disabled={isBusy}
-          onClick={() => onDecide(decision === "accepted" ? null : "accepted")}
+          onClick={() => onDecide(decision === "accepted" && !stale ? null : "accepted")}
           className={cn(
             "gap-1 max-md:h-10",
             decision === "accepted" && "border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-800 dark:border-emerald-500 dark:bg-emerald-600",
@@ -258,10 +260,10 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
           type="button"
           size="sm"
           variant="outline"
-          aria-pressed={decision === "rejected"}
+          aria-pressed={decision === "rejected" && !stale}
           aria-label={`Reject: ${rowLabel} on ${entityName}`}
           disabled={isBusy}
-          onClick={() => onDecide(decision === "rejected" ? null : "rejected")}
+          onClick={() => onDecide(decision === "rejected" && !stale ? null : "rejected")}
           className={cn(
             "gap-1 max-md:h-10",
             decision === "rejected" && "border-slate-700 bg-slate-700 text-white hover:bg-slate-800 dark:border-slate-400 dark:bg-slate-500",

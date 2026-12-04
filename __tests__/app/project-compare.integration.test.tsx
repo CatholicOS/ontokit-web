@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ComparePage from "@/app/projects/[id]/compare/page";
 import type { CompareBackend } from "@/lib/api/compare";
 import { createFixtureBackend } from "@/lib/compare/fixtureBackend";
-import { COMPARE_DEMO_BASE, COMPARE_DEMO_HEAD, buildDemoItems } from "@/lib/compare/fixtures";
+import { COMPARE_DEMO_BASE, COMPARE_DEMO_HEAD, buildDemoItems, buildLargeItems } from "@/lib/compare/fixtures";
 
 const navigation = vi.hoisted(() => ({
   path: "/projects/project-1/compare",
@@ -38,6 +38,7 @@ vi.mock("@/lib/hooks/useCompare", async (importOriginal) => {
 let client: QueryClient;
 let backend: CompareBackend;
 let failCompare: number | undefined;
+let failApply: string | undefined;
 let rerenderPage: () => void;
 
 function json(body: unknown, status = 200) {
@@ -77,7 +78,9 @@ function stubApi() {
     }
     if (path === "/compare/decisions" && init?.method === "PUT") return toResponse(() => backend.setDecisions(pair, decisions));
     if (path === "/compare/decisions/bulk" && init?.method === "POST") return toResponse(() => backend.setDecisionsByFilter(pair, decision, filters));
-    if (path === "/compare/apply" && init?.method === "POST") return toResponse(() => backend.createPullRequest(pair, title));
+    if (path === "/compare/apply" && init?.method === "POST") {
+      return failApply ? json({ detail: failApply }, 409) : toResponse(() => backend.createPullRequest(pair, title));
+    }
     throw new Error(`Unexpected request: ${url.pathname}`);
   }));
 }
@@ -111,6 +114,7 @@ beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   backend = createFixtureBackend({ items: buildDemoItems() });
   failCompare = undefined;
+  failApply = undefined;
   stubApi();
 });
 
@@ -266,9 +270,58 @@ describe("Compare page", () => {
       [lease.change_id], "Elsewhere",
     );
     await user.click(screen.getAllByRole("button", { name: /^Accept: / })[0]);
-    expect((await screen.findByRole("alert")).textContent).toContain("The draft changed since you loaded it");
+    expect((await screen.findByRole("alert")).textContent).toContain("The compared refs changed since you loaded them");
     await user.click(screen.getByRole("button", { name: "Reload" }));
     expect(await screen.findByText("Contrato de arrendamiento")).toBeTruthy();
+  });
+
+  it("restarts at page one when the next page cursor belongs to a moved ref", async () => {
+    const user = userEvent.setup();
+    backend = createFixtureBackend({ items: buildLargeItems(201) });
+    renderPage();
+    await loaded();
+    const first = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD });
+    const target = first.items.find((item) => item.after?.kind === "literal")!;
+    await backend.requestRevision!(first, [target.change_id], "Elsewhere");
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("The compared refs changed"));
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await screen.findByText("1–100 of 201 matching changes");
+    expect(screen.getByRole("button", { name: "Previous" })).toHaveProperty("disabled", true);
+  });
+
+  it("does not submit a pull request with stale accepted marks and lets the reviewer reaffirm them", async () => {
+    const user = userEvent.setup();
+    const first = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD });
+    const contract = first.items.find((item) => item.entity.label === "Contract" && item.language === "es")!;
+    const lease = first.items.find((item) => item.entity.label === "Lease" && item.language === "es")!;
+    await backend.setDecisions(first, [{ change_id: contract.change_id, decision: "accepted" }]);
+    await backend.requestRevision!(first, [lease.change_id], "Elsewhere");
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole("button", { name: /Create pull request from accepted/ }));
+    await user.click(screen.getByRole("button", { name: "Create with 1 change" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("Review 1 previously accepted change"));
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/compare/apply"))).toBe(false);
+    const row = screen.getByRole("listitem", { name: /Label added, Spanish, rdfs:label on Contract/ });
+    expect(within(row).getByText("Needs review")).toBeTruthy();
+    await user.click(within(row).getByRole("button", { name: /^Accept:/ }));
+    await waitFor(() => expect(within(row).queryByText("Needs review")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Create with 1 change" }));
+    expect(await screen.findByRole("link", { name: "Open pull request #41" })).toBeTruthy();
+  });
+
+  it("shows an apply conflict as a PR error without calling it a moved ref", async () => {
+    const user = userEvent.setup();
+    failApply = "The accepted changes cannot be serialized together.";
+    renderPage();
+    await loaded();
+    await user.click(screen.getAllByRole("button", { name: /^Accept: / })[0]);
+    await waitFor(() => expect(count()).toContain("1 accepted"));
+    await user.click(screen.getByRole("button", { name: /Create pull request from accepted/ }));
+    await user.click(screen.getByRole("button", { name: "Create with 1 change" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining(failApply));
+    expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
   });
 
   it("shows an error with retry, and an empty state when filters match nothing", async () => {
