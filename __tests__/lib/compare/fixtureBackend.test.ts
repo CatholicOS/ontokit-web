@@ -255,8 +255,9 @@ describe("fixture backend review contracts", () => {
 
     const old = await backend.compare({ ...refs, subtree: `${NS}Payment` });
     expect(old.items.map((item) => item.change_type).sort()).toEqual(["entity_removed", "parent_added", "parent_removed"]);
+    // The contract: a move's parent changes match when the moved entity is in scope, as well as at the old parent.
     const fresh = await backend.compare({ ...refs, subtree: `${NS}SecurityDeposit` });
-    expect(fresh.items.every((item) => item.change_type === "label_added")).toBe(true);
+    expect([...new Set(fresh.items.map((item) => item.change_type))].sort()).toEqual(["label_added", "parent_added", "parent_removed"]);
     expect((await backend.compare({ ...refs, subtree: `${NS}Nowhere` })).total).toBe(0);
   });
 
@@ -305,6 +306,9 @@ describe("fixture backend review contracts", () => {
     expect(first.change?.entity.label).toBe("Contract");
     expect(first.path).toEqual([`${NS}LegalConcept`, `${NS}Agreement`, `${NS}Contract`]);
     expect((await backend.next({ ...refs, after: first.change!.change_id, direction: "prev" })).change).toBeNull();
+    // The contract: an anchor the comparison does not hold finds nothing, in either direction.
+    expect(await backend.next({ ...refs, after: "0".repeat(32) })).toEqual({ change: null, path: [] });
+    expect(await backend.next({ ...refs, after: "0".repeat(32), direction: "prev" })).toEqual({ change: null, path: [] });
 
     await backend.setDecisions(pair, [{ change_id: first.change!.change_id, decision: "accepted" }]);
     const second = await backend.next(refs);

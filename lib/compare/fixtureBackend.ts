@@ -255,7 +255,7 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
         && (!filters.origin.length || filters.origin.includes(entry.origin))
         && (!filters.entity_type.length || (entry.entity.type !== null && filters.entity_type.includes(entry.entity.type)))
         && (!filters.entity.length || filters.entity.includes(entry.entity.iri))
-        && (!subtree || subtree.has(nodeKey(entry)))
+        && (!subtree || subtree.has(nodeKey(entry)) || subtree.has(entry.entity.iri))
         && (!filters.decision.length || filters.decision.some((wanted) =>
           wanted === "undecided" ? isUndecided(entry)
             : wanted === NEEDS_RENEWAL ? needsRenewal(entry.decision) || !!entry.supersedes
@@ -469,8 +469,11 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
         by_change_type[entry.change_type] = (by_change_type[entry.change_type] ?? 0) + 1;
         if (entry.language) by_language[entry.language] = (by_language[entry.language] ?? 0) + 1;
         by_origin[entry.origin] = (by_origin[entry.origin] ?? 0) + 1;
-        const decision = entry.decision?.decision ?? "undecided";
-        by_decision[decision] = (by_decision[decision] ?? 0) + 1;
+        // Stale and superseded marks sit in no bucket, as the API counts them.
+        if (!needsRenewal(entry.decision)) {
+          const decision = entry.decision?.decision ?? "undecided";
+          by_decision[decision] = (by_decision[decision] ?? 0) + 1;
+        }
         entities.add(entry.entity.iri);
       }
       const pull_request = openPullRequest
@@ -593,6 +596,8 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       const sequence = order.flatMap((key) => (byNode.get(key) ?? []).map((item) => ({ key, item })));
       const backward = direction === "prev";
       const position = after === undefined ? -1 : sequence.findIndex(({ item }) => item.change_id === after);
+      // The contract: an unknown anchor finds nothing; it does not restart from the top.
+      if (after !== undefined && position < 0) return { change: null, path: [] };
       const candidates = position < 0
         ? (backward ? [...sequence].reverse() : sequence)
         : backward ? sequence.slice(0, position).reverse() : sequence.slice(position + 1);
@@ -706,7 +711,7 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       const superseded = marks.get(entry.change_id);
       return {
         head_sha: headSha(), change: view(replacement),
-        supersedes: superseded?.superseded_by ? { change_id: entry.change_id, decision: superseded.decision } : null,
+        supersedes: { change_id: entry.change_id, decision: superseded?.superseded_by ? superseded.decision : null },
       };
     }),
 

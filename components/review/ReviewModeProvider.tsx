@@ -76,6 +76,8 @@ export interface ReviewModeValue {
   current: CompareItem | undefined;
   /** Bumps on every Previous or Next, so the view that shows the change can move focus to it. */
   focusRequest: number;
+  /** The last `focusRequest` a change row answered, so a row that mounts later does not take focus again. */
+  focusServed: RefObject<number>;
   /** The ref ghosts load from (KTD13). */
   ghostRef: string;
   toggleFilter: (key: ReviewFilterKey, value: string) => void;
@@ -171,6 +173,7 @@ export function ReviewModeProvider({
 
   const [current, setCurrent] = useState<CompareItem>();
   const [focusRequest, setFocusRequest] = useState(0);
+  const focusServed = useRef(0);
   const [pendingEdit, setPendingEdit] = useState<PendingReviewEdit>();
   const [held, setHeld] = useState<{ run: () => void }>();
   const [keeping, setKeeping] = useState(false);
@@ -229,8 +232,14 @@ export function ReviewModeProvider({
   const hasFilters = REVIEW_FILTER_KEYS.some((key) => state.filters[key].length > 0);
 
   const move = useCallback(async (direction: "next" | "prev") => {
-    const found = await session.next(direction, state.change);
+    let found = await session.next(direction, state.change);
     if (!found) return;
+    // A link or the stored resume point can name a change the draft no longer holds, and the
+    // API answers an unknown anchor with nothing. Start from the edge rather than report the end.
+    if (!found.change && state.change && current?.change_id !== state.change) {
+      found = await session.next(direction);
+      if (!found) return;
+    }
     if (!found.change) {
       announce(state.filters.decision.length ? "No more changes in this filter." : "No more undecided changes in this filter.");
       return;
@@ -240,7 +249,7 @@ export function ReviewModeProvider({
     patchUrl({ change: found.change.change_id });
     onNavigate(found.change.entity.iri, navigationType(found.change.entity.type));
     announce(`${changeSummary(found.change)}.`);
-  }, [session, state.change, state.filters.decision.length, patchUrl, onNavigate, announce]);
+  }, [session, state.change, state.filters.decision.length, current, patchUrl, onNavigate, announce]);
 
   /** Jump to the proposal that replaced a superseded change. It sits on the same entity. */
   const openNewer = useCallback(async () => {
@@ -298,6 +307,7 @@ export function ReviewModeProvider({
       hasFilters,
       current,
       focusRequest,
+      focusServed,
       ghostRef: pair.base,
       toggleFilter: (key, entry) => {
         const values = state.filters[key] as readonly string[];

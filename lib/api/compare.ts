@@ -295,7 +295,8 @@ export interface CompareNextResponse {
 export interface ReviseResult {
   head_sha: string;
   change: CompareItem;
-  supersedes: Pick<CompareSupersedes, "change_id" | "decision"> | null;
+  /** Names the replaced change; `decision` is null when it carried no accept or reject. */
+  supersedes: { change_id: string; decision: CompareDecision | null } | null;
 }
 
 export type ApplyLeftOutReason = "undecided" | "stale" | "superseded" | "dependency_left_out";

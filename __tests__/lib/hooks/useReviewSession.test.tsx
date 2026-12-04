@@ -253,6 +253,46 @@ describe("useReviewSession", () => {
     await act(async () => { expect(await result.current.decide(tenant, "accepted")).toMatchObject({ status: "saved" }); });
   });
 
+  it("does not claim an earlier decision when the revised proposal had none", async () => {
+    const result = await ready(session());
+    const lease = pick(await items(), "Lease", "label_added", "es");
+    let revised: Awaited<ReturnType<typeof result.current.revise>>;
+    await act(async () => { revised = await result.current.revise(lease.change_id); });
+    // The contract always names the replaced change; `decision` says whether a mark fell.
+    expect(revised!.supersedes).toEqual({ change_id: lease.change_id, decision: null });
+    expect(result.current.announcement).toBe("AI revised the proposal. Decide the new proposal.");
+  });
+
+  it("keeps a change whose decision went stale in the total and counts it as open", async () => {
+    // The API leaves stale marks out of `by_decision`; the total still holds the change.
+    backend.compare = async (query) => {
+      const response = await fixture.compare(query);
+      const { undecided = 0, ...rest } = response.summary.by_decision;
+      return { ...response, summary: { ...response.summary, by_decision: { ...rest, undecided: undecided - 2 } } };
+    };
+    const result = await ready(session());
+    const total = (await items()).length - 1;
+    await waitFor(() => expect(result.current.counts).toEqual({ accepted: 0, rejected: 0, undecided: total, decided: 0, total }));
+  });
+
+  it("reads the move counts again only after a decision that can change them", async () => {
+    const moveReads = vi.fn();
+    backend.compare = (query) => {
+      if (query.change_type?.includes("parent_added") && query.change_type.includes("parent_removed")) moveReads();
+      return fixture.compare(query);
+    };
+    const result = await ready(session());
+    await waitFor(() => expect(moveReads).toHaveBeenCalledTimes(1));
+    const all = await items();
+    await act(async () => { await result.current.decide(pick(all, "Lease", "label_added", "es"), "accepted"); });
+    await waitFor(() => expect(result.current.counts!.accepted).toBe(1));
+    expect(moveReads).toHaveBeenCalledTimes(1);
+    // A move's parent change does alter them.
+    await act(async () => { await result.current.decide(pick(all, "Security deposit", "parent_added"), "accepted"); });
+    await act(async () => { await result.current.confirm(); });
+    await waitFor(() => expect(moveReads.mock.calls.length).toBeGreaterThan(1));
+  });
+
   it("opens a pull request, then shows it as existing and updates it instead of opening a second", async () => {
     const result = await ready(session());
     const all = await items();

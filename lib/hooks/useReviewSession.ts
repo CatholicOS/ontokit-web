@@ -264,7 +264,12 @@ export function useReviewSession({
   }, [onAnnounce]);
 
   const refresh = useCallback(
-    () => queryClient.invalidateQueries({ queryKey: diffKey }),
+    // The move counts page through every parent change, and only a decision on a parent
+    // change alters them. `keepMoves` spares that read after any other single decision.
+    (options?: { keepMoves?: boolean }) => queryClient.invalidateQueries({
+      queryKey: diffKey,
+      ...(options?.keepMoves ? { predicate: (query) => query.queryKey[diffKey.length] !== "moves" } : {}),
+    }),
     [queryClient, diffKey],
   );
 
@@ -277,9 +282,9 @@ export function useReviewSession({
     return next;
   }
 
-  async function settle() {
+  async function settle(options?: { keepMoves?: boolean }) {
     if (onWrote) await onWrote();
-    else await refresh();
+    else await refresh(options);
   }
 
   /** Run one reviewer action: one at a time, scoped to the pair it started on. */
@@ -384,7 +389,7 @@ export function useReviewSession({
     setUndoStack((entries) => canUndo
       ? [...entries.slice(-49), { label, marks: [previous], expected: [mark], snapshot: JSON.stringify([pairKey, target.base_sha, target.head_sha]) }]
       : []);
-    await settle();
+    await settle({ keepMoves: !isParentChange(item) && !result.closure_applied });
     return saved(result);
   }
 
@@ -593,7 +598,8 @@ export function useReviewSession({
       setAdopted({ pairKey, seen, base_sha: current.base_sha, head_sha: result.head_sha });
       setUndoStack([]);
       await settle();
-      announce(result.supersedes
+      const earlier = result.supersedes?.decision;
+      announce(earlier === "accepted" || earlier === "rejected"
         ? "AI revised the proposal. Your earlier decision no longer counts; decide the new proposal."
         : "AI revised the proposal. Decide the new proposal.");
       return result;
@@ -653,16 +659,20 @@ export function useReviewSession({
   }
 
   const byDecision = data?.summary.by_decision;
+  const totalChanges = data?.summary.total_changes;
   const unitDelta = source ? undefined : moves.data;
   const counts = useMemo(() => {
     if (!byDecision) return undefined;
     const { accepted = 0, rejected = 0, pending = 0, undecided = 0 } = byDecision;
-    const delta = unitDelta ?? { accepted: 0, rejected: 0, undecided: 0 };
+    const delta = unitDelta ?? { total: 0, accepted: 0, rejected: 0, undecided: 0 };
     const yes = Math.max(0, accepted + delta.accepted);
     const no = Math.max(0, rejected + delta.rejected);
-    const open = Math.max(0, pending + undecided + delta.undecided);
+    // The API leaves stale and superseded marks out of `by_decision`. Those changes still
+    // wait for a decision, so what is open comes from the total, not from the buckets.
+    const whole = totalChanges === undefined ? undefined : totalChanges + delta.total;
+    const open = Math.max(0, whole === undefined ? pending + undecided + delta.undecided : whole - yes - no);
     return { accepted: yes, rejected: no, undecided: open, decided: yes + no, total: yes + no + open };
-  }, [byDecision, unitDelta]);
+  }, [byDecision, totalChanges, unitDelta]);
   const shownDelta = filtered ? shownMoves.data : unitDelta;
   const existing: ComparePullRequestRef | undefined = data?.summary.pull_request ?? undefined;
 

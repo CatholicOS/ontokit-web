@@ -173,6 +173,15 @@ describe("review bar", () => {
     expect(second).not.toBe(first);
   });
 
+  it("starts from the first undecided change when the URL names a change the draft no longer holds", async () => {
+    open(reviewSearch({ ...pair, change: "0".repeat(32) }));
+    await waitFor(() => expect(actions.current).not.toBeNull());
+    const first = (await fixture.next(pair)).change!.change_id;
+    await act(async () => { actions.current!.next(); });
+    await waitFor(() => expect(screen.getByTestId("current").textContent).toBe(first));
+    expect(params().get("change")).toBe(first);
+  });
+
   it("accepts the current change from the keyboard and counts it", async () => {
     open(reviewSearch());
     await waitFor(() => expect(actions.current).not.toBeNull());
