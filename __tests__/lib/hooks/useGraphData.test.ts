@@ -3,6 +3,10 @@ import { renderHook, waitFor, act } from "@testing-library/react";
 import { useGraphData } from "@/lib/hooks/useGraphData";
 
 // Mock API and graph builder
+vi.mock("@/lib/api/graph", () => ({
+  getEntityGraph: vi.fn().mockResolvedValue({ nodes: [], edges: [] }),
+}));
+
 vi.mock("@/lib/api/client", () => ({
   projectOntologyApi: {
     getClassDetail: vi.fn(),

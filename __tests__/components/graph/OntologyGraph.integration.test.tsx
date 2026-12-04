@@ -6,6 +6,9 @@ import { OntologyGraph } from "@/components/graph/OntologyGraph";
 const iri = (name: string) => `https://example.test/${name}`;
 const fetchBoundary = vi.fn<typeof fetch>();
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const graph = (url: URL) => json({
+  focus_iri: url.searchParams.get("class_iri"), focus_label: "", nodes: [], edges: [],
+});
 let missing = false;
 beforeEach(() => {
   missing = false;
@@ -20,6 +23,7 @@ beforeEach(() => {
   vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
   fetchBoundary.mockReset().mockImplementation(async input => {
     const url = new URL(String(input));
+    if (url.pathname.endsWith("/classes/graph")) return graph(url);
     if (url.pathname.endsWith("/ancestors")) return json({ nodes: [] });
     if (url.pathname.endsWith("/search")) return json({ results: [] });
     if (url.pathname.includes("/classes/")) {
@@ -40,6 +44,7 @@ describe("graph with real React Flow, ELK layout, nodes and API loading", () => 
     const names = ["Focus", "First", "Second", "Third", "Fourth", "Fifth"];
     fetchBoundary.mockImplementation(async input => {
       const url = new URL(String(input));
+      if (url.pathname.endsWith("/classes/graph")) return graph(url);
       if (url.pathname.endsWith("/ancestors")) return json({ nodes: [] });
       const target = decodeURIComponent(url.pathname.split("/classes/")[1]);
       const index = names.findIndex(name => iri(name) === target);
@@ -69,6 +74,42 @@ describe("graph with real React Flow, ELK layout, nodes and API loading", () => 
     expect(navigate).toHaveBeenCalledExactlyOnceWith(iri("Focus"));
     expect(await screen.findByRole("button", { name: "Parent" })).toBeDefined();
     expect(screen.getByText("2 nodes, 1 edges (2 resolved)")).toBeDefined();
+  });
+
+  it("loads the server graph after a failed request and explicit retry", async () => {
+    const focus = { id: iri("Focus"), iri: iri("Focus"), label: "Focus", node_type: "focus" };
+    const parent = { id: iri("Parent"), iri: iri("Parent"), label: "Parent", node_type: "root" };
+    const descendant = { id: iri("Child"), iri: iri("Child"), label: "Child", node_type: "class" };
+    const serveDetail = fetchBoundary.getMockImplementation()!;
+    const graphCall = vi.fn()
+      .mockReturnValueOnce(json({ detail: "Server error" }, 500))
+      .mockReturnValueOnce(json({
+        focus_iri: focus.iri,
+        focus_label: focus.label,
+        nodes: [focus, parent, descendant],
+        edges: [
+          { id: "parent", source: parent.id, target: focus.id, edge_type: "subClassOf" },
+          { id: "child", source: focus.id, target: descendant.id, edge_type: "subClassOf" },
+        ],
+      }));
+    fetchBoundary.mockImplementation((input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/classes/graph")) {
+        expect(url.searchParams.get("class_iri")).toBe(props.focusIri);
+        expect(url.searchParams.get("branch")).toBe(props.branch);
+        return graphCall();
+      }
+      return serveDetail(input, init);
+    });
+
+    render(<OntologyGraph {...props} />);
+    expect(await screen.findByRole("alert")).toBeDefined();
+    expect(screen.queryByText(/0 nodes, 0 edges/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("button", { name: "Child" })).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(/3 nodes, 2 edges/)).toBeDefined();
+    expect(graphCall).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a failed neighbor visible alongside the resolved focus", async () => {

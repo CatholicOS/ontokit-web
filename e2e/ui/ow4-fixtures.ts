@@ -80,6 +80,14 @@ export async function installFixtures(context: BrowserContext, sourceContent = s
     });
     if (suffix === "/ontology/tree") return reply({ nodes: [node], total_classes: 1 });
     if (suffix.endsWith("/ancestors") || suffix.endsWith("/children")) return reply({ nodes: [], total_classes: 1 });
+    if (suffix === "/ontology/classes/graph" && url.searchParams.get("class_iri") === node.iri) {
+      return reply({
+        focus_iri: node.iri,
+        focus_label: node.label,
+        nodes: [{ id: node.iri, ...node, node_type: "focus" }],
+        edges: [],
+      });
+    }
     if (suffix.startsWith("/ontology/classes/")) return reply(classDetail);
     if (suffix === "/ontology/search") {
       const type = url.searchParams.get("entity_types");

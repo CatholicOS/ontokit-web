@@ -24,6 +24,10 @@ function serveGraph(
     calls.push(url);
     expect(url.searchParams.get("branch")).toBe("work/graph");
     expect(new Headers(init.headers).get("Authorization")).toBe("Bearer test-token");
+    if (url.pathname.endsWith("/classes/graph")) {
+      const focus = url.searchParams.get("class_iri");
+      return response({ focus_iri: focus, focus_label: "", nodes: [], edges: [] });
+    }
     if (url.pathname.includes("/classes/")) {
       const target = decodeURIComponent(url.pathname.split("/classes/")[1]);
       return byIri.has(target) ? response(byIri.get(target)) : response({ detail: "Not a class" }, 404);
@@ -99,7 +103,7 @@ describe("graph loading with the real API client, graph builder and layout engin
       expect.objectContaining({ source: iri("Equivalent"), target: iri("Reference"), edgeType: "seeAlso" }),
     ]));
     await act(async () => { await result.current.expandNode(iri("Equivalent")); });
-    const detailRequests = calls.filter(url => url.pathname.includes("/classes/"));
+    const detailRequests = calls.filter(url => url.pathname.includes("/classes/") && !url.pathname.endsWith("/classes/graph"));
     expect(detailRequests).toHaveLength(5);
     expect(new Set(detailRequests.map(url => url.pathname)).size).toBe(5);
     expect(result.current.graphData?.nodes).toHaveLength(5);
@@ -166,7 +170,7 @@ describe("graph loading with the real API client, graph builder and layout engin
 
   const SEE_ALSO = "http://www.w3.org/2000/01/rdf-schema#seeAlso";
   const seeAlso = (...values: string[]) => [{ property_iri: SEE_ALSO, property_label: "see also", values: values.map((value) => ({ value, lang: "" })) }];
-  const classRequests = (calls: URL[]) => calls.filter((url) => url.pathname.includes("/classes/")).map((url) => decodeURIComponent(url.pathname.split("/classes/")[1]));
+  const classRequests = (calls: URL[]) => calls.filter((url) => url.pathname.includes("/classes/") && !url.pathname.endsWith("/classes/graph")).map((url) => decodeURIComponent(url.pathname.split("/classes/")[1]));
 
   it("treats a 404'd seeAlso web page as external, fetched once, and skips well-known vocabulary targets", async () => {
     const wiki = "https://en.wikipedia.org/wiki/ISO_3166-2";
