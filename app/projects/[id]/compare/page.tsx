@@ -431,6 +431,14 @@ export default function ComparePage() {
             <Button type="button" size="sm" disabled={busy} onClick={() => void reloadAfterMove()} className="gap-1"><RefreshCw aria-hidden="true" className="h-4 w-4" />Reload</Button>
           </div>
         )}
+        {data && compare.isError && !needsReload && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-red-300 p-4 text-sm text-red-800 dark:border-red-700 dark:text-red-300">
+            <span className="flex-1">Could not refresh changes. Retry before saving a decision.</span>
+            <Button type="button" size="sm" variant="outline" disabled={compare.isFetching} onClick={() => void compare.refetch()}>
+              Retry refresh
+            </Button>
+          </div>
+        )}
         {actionError && (
           <p role="alert" className="flex items-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
             <AlertTriangle aria-hidden="true" className="h-4 w-4" />

@@ -542,6 +542,20 @@ describe("Compare page", () => {
     expect(screen.queryByRole("button", { name: "Reload" })).toBeNull();
   });
 
+  it("explains a failed background refresh and lets the reviewer retry", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    failCompare = 403;
+    await act(async () => { await client.invalidateQueries({ queryKey: ["compare", "project-1", "account:reviewer", "diff"] }); });
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("Could not refresh changes"));
+    expect(screen.getAllByRole("button", { name: /^Accept:/ })[0]).toHaveProperty("disabled", true);
+    failCompare = undefined;
+    await user.click(screen.getByRole("button", { name: "Retry refresh" }));
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /^Accept:/ })[0]).toHaveProperty("disabled", false));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("shows an error with retry, and an empty state when filters match nothing", async () => {
     const user = userEvent.setup();
     failCompare = 403;
