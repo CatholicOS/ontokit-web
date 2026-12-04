@@ -51,6 +51,7 @@ Also corrected: the filter dialog said filters apply to the Graph, which marks e
 - The real-API spec covers classes only; properties and individuals rest on fixture tests.
 - The List view counts changes while the bar counts decisions.
 - The unit and fixture browser tests inherit any remaining fixture divergence from the API.
+- One unit test fails intermittently in GitHub Actions and is not yet identified (see Gates). Printing failures in the CI log needs a workflow change, which this review did not make.
 
 ## Gates on `cf2f311f`
 
@@ -63,4 +64,4 @@ Also corrected: the filter dialog said filters apply to the Graph, which marks e
 | `playwright.review-mode.config.ts` against ontokit-api `e85ad4fc` | exit 0; 10 passed (run on `36090183`, before the graph and copy commits) |
 | `gitleaks git` over the branch range | no leaks |
 
-GitHub Actions (public repository, so it counts as added evidence): the reviewed head `1799ec99` failed the `test` job once; the job reports through JUnit and its log does not name the test. The first fix head `36090183` passed every job. Beyond the local gates, Actions runs the unit suite with coverage on Node 24, `next build`, the `e2e-unit` suite, a Docker build, and two Docker sign-in smoke runs.
+GitHub Actions (public repository, so it counts as added evidence): the `test` job is intermittent on this branch. It failed on the reviewed head `1799ec99` and on `cf2f311f`, and passed on `36090183` and on `86d1dca5` (the same code as `cf2f311f` plus this document); every other job passed on all four. The job reports through JUnit, and its log does not name the failing test. Five full local runs of the unit suite on Node 22 passed, one of them with coverage as CI runs it, and no test runs near its time limit locally. The failing test is not identified; it first failed before any change from this review. Beyond the local gates, Actions runs the unit suite with coverage on Node 24, `next build`, the `e2e-unit` suite, a Docker build, and two Docker sign-in smoke runs.
