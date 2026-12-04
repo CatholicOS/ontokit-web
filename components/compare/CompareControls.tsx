@@ -139,7 +139,7 @@ export function CompareDigest({
           </Button>
         )}
       </div>
-      <p className="text-sm text-slate-600 dark:text-slate-400">Select counts to filter the list. Bulk actions apply to every change that matches.</p>
+      <p className="text-sm text-slate-600 dark:text-slate-400">Select counts to filter the changes. Bulk actions apply to every change that matches.</p>
       <div className="grid gap-4 lg:grid-cols-2">
         <Group title="Change type">
           {changeTypes.map(([type, count]) => (
