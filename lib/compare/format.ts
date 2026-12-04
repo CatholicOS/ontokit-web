@@ -126,15 +126,20 @@ export function confirmationCopy(confirmation: {
   overwrite: boolean;
   filters?: { subtree?: string };
   again?: "refs_moved" | "count_changed" | "closure_changed";
+  moveDelta?: number;
 }) {
   const { decision, preview } = confirmation;
   const verb = decision === "accepted" ? "Accept" : decision === "rejected" ? "Reject" : "Clear decisions on";
-  const total = preview.will_change + preview.closure.length;
+  // Counts are decisions: a move's parent changes count once (moveDelta is zero or negative).
+  // The API's `will_change` already includes the closure, so the direct part is what is left.
+  const selected = Math.max(0, preview.will_change - preview.closure.length);
+  const direct = Math.max(selected ? 1 : 0, selected + (confirmation.moveDelta ?? 0));
+  const total = direct + preview.closure.length;
   const lines: string[] = [];
   if (confirmation.again === "refs_moved") lines.push("The draft changed after you confirmed. Check the counts, then confirm again.");
   else if (confirmation.again) lines.push("The counts changed after you confirmed. Check them, then confirm again.");
   if (confirmation.kind === "bulk") {
-    lines.push(confirmation.scope ? `Covers ${countLabel(preview.will_change, "change")} matching ${confirmation.scope}.` : `Covers ${countLabel(preview.will_change, "change")}.`);
+    lines.push(confirmation.scope ? `Covers ${countLabel(direct, "change")} matching ${confirmation.scope}.` : `Covers ${countLabel(direct, "change")}.`);
   }
   if (preview.closure.length) {
     const rejectingAddition = decision === "rejected" && confirmation.item?.change_type === "entity_added";

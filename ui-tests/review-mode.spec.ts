@@ -110,8 +110,8 @@ test("reviews a draft from the editor: bar, keys, views, filters, and Exit", asy
   await page.goto(reviewUrl());
 
   const bar = page.getByRole("region", { name: "Review" });
-  await expect(bar.getByTestId("review-progress")).toContainText("0 of 47 decided");
-  await expect(bar.getByTestId("review-shown")).toHaveText("All 47 changes shown");
+  await expect(bar.getByTestId("review-progress")).toContainText("0 of 46 decided");
+  await expect(bar.getByTestId("review-shown")).toHaveText("All 46 changes shown");
   // Entering review points the editor at the draft.
   await expect(page).toHaveURL((url) => url.searchParams.get("branch") === HEAD);
   await screenshot(page, `review-bar-${testInfo.project.name}`);
@@ -120,7 +120,7 @@ test("reviews a draft from the editor: bar, keys, views, filters, and Exit", asy
   await page.keyboard.press("j");
   await expect(page).toHaveURL((url) => url.searchParams.has("change"));
   await page.keyboard.press("a");
-  await expect(bar.getByTestId("review-progress")).not.toContainText("0 of 47 decided");
+  await expect(bar.getByTestId("review-progress")).not.toContainText("0 of 46 decided");
   await screenshot(page, `review-accepted-${testInfo.project.name}`);
 
   // The view switch and the bulk actions sit in the bar on a desktop, in one dialog on a phone.
@@ -137,14 +137,14 @@ test("reviews a draft from the editor: bar, keys, views, filters, and Exit", asy
 
   // A filter narrows what the bar counts and what the bulk actions cover.
   await page.goto(reviewUrl({ language: "es" }));
-  await expect(bar.getByTestId("review-shown")).toContainText("of 47 changes shown");
+  await expect(bar.getByTestId("review-shown")).toContainText("of 46 changes shown");
   scope = await openActions();
   await scope.getByRole("button", { name: /Accept shown/ }).click();
   const confirm = page.getByRole("dialog").last();
   await expect(confirm).toBeVisible();
   await screenshot(page, `review-confirm-${testInfo.project.name}`);
   await confirm.getByRole("button", { name: /^Accept/ }).click();
-  await expect(bar.getByTestId("review-progress")).not.toContainText("0 of 47 decided");
+  await expect(bar.getByTestId("review-progress")).not.toContainText("0 of 46 decided");
 
   // Exit drops every review key and returns to the branch the reviewer came from.
   await bar.getByRole("button", { name: "Exit review" }).click();
@@ -329,7 +329,7 @@ test("reviews in the graph: ghosts, added and removed links, and the detail pane
   await page.goto(reviewUrl({ view: "graph" }));
   await page.addStyleTag({ content: "nextjs-portal { display: none; }" });
   const bar = page.getByRole("region", { name: "Review" });
-  await expect(bar.getByTestId("review-progress")).toContainText("0 of 47 decided");
+  await expect(bar.getByTestId("review-progress")).toContainText("0 of 46 decided");
   const detailReads = detailReadsFor.get(page)!;
   const canvas = page.getByTestId("graph-pane");
   const node = (name: RegExp) => canvas.getByRole("button", { name });
@@ -339,7 +339,7 @@ test("reviews in the graph: ghosts, added and removed links, and the detail pane
   await page.keyboard.press("j");
   await expect(graphOf("Contract")).toBeVisible();
   await expect(node(/^Contract, changed in this draft, 3 of 3 changes undecided$/)).toHaveAttribute("aria-current", "true");
-  await expect(node(/^Security deposit, moved in this draft, 5 of 5 changes undecided$/)).toBeVisible();
+  await expect(node(/^Security deposit, moved in this draft, 4 of 4 changes undecided$/)).toBeVisible();
   await shot("changed-class");
   if (phone) return;
 

@@ -1,11 +1,9 @@
-import { needsRenewal, type CompareItem } from "@/lib/api/compare";
+import type { CompareItem } from "@/lib/api/compare";
+import { unitCounts } from "@/lib/compare/decisionUnits";
 import { shortIri } from "@/lib/compare/format";
 import type { GraphData, GraphNodeReview, OntologyGraphEdge, OntologyGraphNode } from "./types";
 
 const SEE_ALSO = "http://www.w3.org/2000/01/rdf-schema#seeAlso";
-
-const isUndecided = (item: CompareItem) =>
-  !item.decision || needsRenewal(item.decision) || (item.decision.decision !== "accepted" && item.decision.decision !== "rejected");
 
 /** What the draft does to each entity the items name, and how much of it still waits for a decision. */
 export function reviewStatuses(items: CompareItem[]): Map<string, GraphNodeReview> {
@@ -23,8 +21,9 @@ export function reviewStatuses(items: CompareItem[]): Map<string, GraphNodeRevie
         : has("entity_removed") ? "removed"
         : has("parent_added") && has("parent_removed") ? "moved"
         : "changed",
-      total: group.length,
-      undecided: group.filter(isUndecided).length,
+      // A move's parent changes are one decision, the same rule the tree and the review bar count by.
+      total: unitCounts(group).total,
+      undecided: unitCounts(group).undecided,
     });
   }
   return statuses;

@@ -51,7 +51,8 @@ afterEach(() => client.clear());
 describe("useReviewSession", () => {
   it("loads whole-comparison counts and the changes matching the filters", async () => {
     const result = await ready(session({ language: ["es"] }));
-    const total = (await items()).length;
+    // The security deposit's move is one decision, so the count sits one under the item total.
+    const total = (await items()).length - 1;
     expect(result.current.counts).toEqual({ accepted: 0, rejected: 0, undecided: total, decided: 0, total });
     expect(result.current.matching).toBe(11);
     await waitFor(() => expect(result.current.needsRenewalCount).toBe(0));
@@ -187,7 +188,7 @@ describe("useReviewSession", () => {
   it("previews again instead of writing twice when a bulk write meets moved refs", async () => {
     const result = await ready(session({ language: ["de"] }));
     await act(async () => { await result.current.bulk("accepted"); });
-    expect(result.current.confirmation!.preview.will_change).toBe(10);
+    expect(result.current.confirmation!.preview.will_change).toBe(11);
     // The head moves after the reviewer saw the counts.
     const landlord = pick(await items(), "Landlord", "annotation_added");
     fixture.editHead(landlord.change_id, "Lessor (owner)");
@@ -209,14 +210,14 @@ describe("useReviewSession", () => {
     const grown = createFixtureBackend({ items: [...buildDemoItems(), extra], hierarchy: buildDemoHierarchy() });
     const result = await ready(session({ language: ["de"] }));
     await act(async () => { await result.current.bulk("accepted"); });
-    expect(result.current.confirmation!.preview.will_change).toBe(10);
+    expect(result.current.confirmation!.preview.will_change).toBe(11);
     const movedSha = "f".repeat(40);
     const write = vi.spyOn(backend, "setDecisionsByFilter").mockRejectedValueOnce(
       new ApiError(409, "", JSON.stringify({ detail: { message: "moved", base_sha: "b".repeat(40), head_sha: movedSha } })));
     vi.spyOn(backend, "previewDecisions").mockImplementation((pair, request) => grown.previewDecisions({ ...pair, head_sha: (pair.head_sha === movedSha ? "a".repeat(39) + "1" : pair.head_sha) }, request));
     await act(async () => { await result.current.confirm(); });
     expect(write).toHaveBeenCalledTimes(1);
-    expect(result.current.confirmation).toMatchObject({ again: "refs_moved", preview: { will_change: 11 } });
+    expect(result.current.confirmation).toMatchObject({ again: "refs_moved", preview: { will_change: 12 } });
   });
 
   it("reports how many changes a failed bulk write decided and offers a retry", async () => {

@@ -323,7 +323,8 @@ describe("fixture backend review contracts", () => {
     const { pair, items } = await all(backend);
     const preview = await backend.previewDecisions(pair, { decision: "accepted", filters: { language: ["de"] } });
     const added = find(items, "Rent escalation clause", "entity_added");
-    expect(preview.will_change).toBe(10);
+    // Ten German changes and the one added class they need: the API counts the closure in.
+    expect(preview.will_change).toBe(11);
     expect(preview.closure).toEqual([{ change_id: added.change_id, iri: added.entity.iri, label: "Rent escalation clause", current_decision: null }]);
     expect(preview.multi_parent_entities).toBe(1);
     expect((await backend.compare(refs)).summary.by_decision.accepted).toBeUndefined();

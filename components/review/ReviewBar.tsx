@@ -245,8 +245,9 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
         </div>
       </div>
 
+      {/* Unfiltered, the bar stays one row: the count line is for screen readers until a filter narrows it. */}
       {(activeFilters.length > 0 || (!empty && session.matching !== undefined)) && (
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-200 py-1.5 pl-5 pr-3 text-sm dark:border-slate-700">
+        <div className={activeFilters.length > 0 ? "flex flex-wrap items-center gap-1.5 border-t border-slate-200 py-1.5 pl-5 pr-3 text-sm dark:border-slate-700" : "sr-only"}>
           <span className="mr-1 text-slate-700 dark:text-slate-300" data-testid="review-shown">
             {session.matching === undefined ? "Counting changes…" : hasFilters
               ? `${number(session.matching)} of ${countLabel(counts?.total ?? session.matching, "change")} shown`

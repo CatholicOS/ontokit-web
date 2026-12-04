@@ -113,12 +113,12 @@ describe("review bar", () => {
   it("shows whole-comparison progress, the pair, and every view", async () => {
     open(reviewSearch());
     const bar = await screen.findByRole("region", { name: "Review" });
-    await waitFor(() => expect(progress()).toContain("0 of 47 decided"));
+    await waitFor(() => expect(progress()).toContain("0 of 46 decided"));
     expect(within(bar).getByText(COMPARE_DEMO_HEAD)).toBeTruthy();
     const views = within(bar).getByRole("group", { name: "Review view" });
     expect(within(views).getByRole("button", { name: "Tree" }).getAttribute("aria-pressed")).toBe("true");
     expect(within(views).getByRole("button", { name: "Graph" }).getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByTestId("review-shown").textContent).toBe("All 47 changes shown");
+    expect(screen.getByTestId("review-shown").textContent).toBe("All 46 changes shown");
   });
 
   it("switches the editor to the draft on entry and restores the branch on Exit", async () => {
@@ -146,9 +146,9 @@ describe("review bar", () => {
 
   it("names the active filters, counts what they show, and removes one from its chip", async () => {
     open(reviewSearch({ ...pair, filters: { language: ["es"] } }));
-    await waitFor(() => expect(screen.getByTestId("review-shown").textContent).toContain("11 of 47"));
+    await waitFor(() => expect(screen.getByTestId("review-shown").textContent).toContain("11 of 46"));
     fireEvent.click(screen.getByRole("button", { name: /^Remove filter: / }));
-    await waitFor(() => expect(screen.getByTestId("review-shown").textContent).toBe("All 47 changes shown"));
+    await waitFor(() => expect(screen.getByTestId("review-shown").textContent).toBe("All 46 changes shown"));
     expect(params().has("language")).toBe(false);
   });
 
@@ -177,18 +177,18 @@ describe("review bar", () => {
     open(reviewSearch());
     await waitFor(() => expect(actions.current).not.toBeNull());
     await act(async () => { actions.current!.accept(); });
-    await waitFor(() => expect(progress()).toContain("0 of 47 decided"));
+    await waitFor(() => expect(progress()).toContain("0 of 46 decided"));
     await act(async () => { actions.current!.next(); });
     await waitFor(() => expect(screen.getByTestId("current").textContent).not.toBe(""));
     await act(async () => { actions.current!.accept(); });
-    await waitFor(() => expect(progress()).not.toContain("0 of 47 decided"));
+    await waitFor(() => expect(progress()).not.toContain("0 of 46 decided"));
     const marks = await fixture.compare({ ...pair, limit: 500 });
     expect(marks.items.filter((item) => item.decision?.decision === "accepted").length).toBeGreaterThan(0);
   });
 
   it("lets a viewer read and move but not decide", async () => {
     open(reviewSearch(), { projectId: "project-1", role: "viewer", branch: COMPARE_DEMO_HEAD });
-    await waitFor(() => expect(progress()).toContain("0 of 47 decided"));
+    await waitFor(() => expect(progress()).toContain("0 of 46 decided"));
     expect(screen.queryByRole("button", { name: /Accept shown/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /pull request/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Next/ })).toBeTruthy();
@@ -201,11 +201,11 @@ describe("review bar", () => {
 
   it("accepts everything shown after a counted confirmation", async () => {
     open(reviewSearch({ ...pair, filters: { language: ["es"] } }));
-    await waitFor(() => expect(screen.getByTestId("review-shown").textContent).toContain("11 of 47"));
+    await waitFor(() => expect(screen.getByTestId("review-shown").textContent).toContain("11 of 46"));
     fireEvent.click(screen.getAllByRole("button", { name: /Accept shown/ })[0]);
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: /^Accept/ }));
-    await waitFor(() => expect(progress()).toContain("11 of 47 decided"));
+    await waitFor(() => expect(progress()).toContain("11 of 46 decided"));
   });
 
   it("holds entry while the draft branch has unsaved editor drafts", async () => {

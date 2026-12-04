@@ -24,6 +24,7 @@ import {
 } from "@/lib/api/compare";
 import { ApiError, getApiErrorMessage } from "@/lib/api/client";
 import { changeSummary, countLabel, describeFilters } from "@/lib/compare/format";
+import { loadMoveAdjustment } from "@/lib/compare/decisionUnits";
 import { compareKey, isHeadMovedError } from "@/lib/hooks/useCompare";
 
 /**
@@ -57,6 +58,8 @@ export interface ReviewConfirmation {
   /** Why the reviewer must confirm again after already confirming once. */
   again?: "refs_moved" | "count_changed" | "closure_changed";
   undoable: boolean;
+  /** Bulk: how far the item count sits above the decision count (a move's parent changes are one decision). */
+  moveDelta?: number;
 }
 
 export interface BulkFailure {
@@ -169,6 +172,24 @@ export function useReviewSession({
     refetchOnWindowFocus: true,
     staleTime: 30_000,
     retry: (failures, error) => !(error instanceof ApiError && error.status < 500) && failures < 2,
+  });
+  // One count rule: a move's parent changes are one decision, as the tree counts them.
+  const moves = useQuery({
+    queryKey: [...diffKey, "moves", base, head],
+    queryFn: () => loadMoveAdjustment(backend, { base: base!, head: head! }),
+    enabled: enabled && !source,
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const filtered = Object.values(filters).some((values) => Array.isArray(values) && values.length > 0);
+  const shownMoves = useQuery({
+    queryKey: [...diffKey, "moves", base, head, filters],
+    queryFn: () => loadMoveAdjustment(backend, { base: base!, head: head! }, filters),
+    enabled: enabled && !source && filtered,
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    retry: false,
   });
   const renewal = useQuery({
     queryKey: [...diffKey, "renewal", base, head],
@@ -400,7 +421,14 @@ export function useReviewSession({
       if (!alive()) return { status: "blocked" };
       const quiet = options.preconfirmed && !previewed.moved && !hasClosure(preview) && (!overwrite || decision === "pending");
       if (!quiet) {
-        setConfirmation(describe(preview, previewed.moved ? "refs_moved" : undefined));
+        // The confirmation counts decisions, as the tree row that offered it does.
+        let moveDelta = 0;
+        try {
+          const covered = scope.decision?.length ? scope : { ...scope, decision: ["undecided" as const, "pending" as const] };
+          moveDelta = (await loadMoveAdjustment(backend, target, covered)).total;
+        } catch { /* the confirmation falls back to the item count */ }
+        if (!alive()) return { status: "blocked" };
+        setConfirmation({ ...describe(preview, previewed.moved ? "refs_moved" : undefined), moveDelta });
         return { status: "confirm" };
       }
     }
@@ -451,7 +479,9 @@ export function useReviewSession({
     if (!alive()) return { status: "blocked" };
     const total = result.updated;
     if (total) {
-      const label = `${VERBS[decision].toLowerCase()} ${countLabel(total, "change")}${describe(preview).scope ? ` (${describe(preview).scope})` : ""}`;
+      // Say decisions, the number the confirmation showed.
+      const said = Math.max(1, total + (confirmed?.moveDelta ?? 0));
+      const label = `${VERBS[decision].toLowerCase()} ${countLabel(said, "change")}${describe(preview).scope ? ` (${describe(preview).scope})` : ""}`;
       const canUndo = options.undoable === true && marks.length === total;
       const expected: DecisionMark[] = marks.map(({ change_id }) => ({ change_id, decision }));
       if (options.undoable) setUndoUnavailable(!canUndo);
@@ -459,7 +489,7 @@ export function useReviewSession({
         ? [...entries.slice(-49), { label, marks, expected, snapshot: JSON.stringify([pairKey, target.base_sha, target.head_sha]) }]
         : []);
       const closure = result.closure_applied ? `, including ${countLabel(result.closure_applied, "linked change")}` : "";
-      announce(`${VERBS[decision]} ${countLabel(total, "change")}${closure}.`);
+      announce(`${VERBS[decision]} ${countLabel(said, "change")}${closure}.`);
     } else {
       announce(decision === "pending" ? "No decisions to clear in this filter." : "No undecided changes in this filter.");
     }
@@ -608,12 +638,17 @@ export function useReviewSession({
   }
 
   const byDecision = data?.summary.by_decision;
+  const unitDelta = source ? undefined : moves.data;
   const counts = useMemo(() => {
     if (!byDecision) return undefined;
     const { accepted = 0, rejected = 0, pending = 0, undecided = 0 } = byDecision;
-    const open = pending + undecided;
-    return { accepted, rejected, undecided: open, decided: accepted + rejected, total: accepted + rejected + open };
-  }, [byDecision]);
+    const delta = unitDelta ?? { accepted: 0, rejected: 0, undecided: 0 };
+    const yes = Math.max(0, accepted + delta.accepted);
+    const no = Math.max(0, rejected + delta.rejected);
+    const open = Math.max(0, pending + undecided + delta.undecided);
+    return { accepted: yes, rejected: no, undecided: open, decided: yes + no, total: yes + no + open };
+  }, [byDecision, unitDelta]);
+  const shownDelta = filtered ? shownMoves.data : unitDelta;
   const existing: ComparePullRequestRef | undefined = data?.summary.pull_request ?? undefined;
 
   return {
@@ -621,8 +656,8 @@ export function useReviewSession({
     /** Whole-comparison numbers; `undefined` until the API answers. */
     summary: data?.summary,
     counts,
-    /** Changes matching the session filters. */
-    matching: data?.total,
+    /** Decisions matching the session filters; a move's parent changes count once. */
+    matching: data ? Math.max(0, data.total + (shownDelta?.total ?? 0)) : undefined,
     /** Changes whose decision needs renewal; `undefined` until counted. */
     needsRenewalCount: trackRenewal ? renewal.data?.total : undefined,
     isLoading: !source && own.isLoading,

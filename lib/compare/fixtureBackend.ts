@@ -351,7 +351,8 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       if ((nodes.get(entry.entity.iri)?.head?.length ?? 0) > 1) multiParent.add(entry.entity.iri);
     }
     return {
-      will_change: selected.length,
+      // As the API counts: every planned write, the closure included.
+      will_change: selected.length + closure.length,
       will_overwrite: willOverwrite,
       closure: closure.map(member),
       reverses_rejections: request.decision === "accepted" ? closure.filter((entry) => holds(entry, "rejected")).map(member) : [],
