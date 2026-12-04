@@ -77,7 +77,8 @@ export function BranchSelector({
 
   useEffect(() => {
     if (!requestedBranch || requestedBranch === currentBranch) return;
-    void switchBranch(requestedBranch).catch(() => undefined);
+    // Review is a visit, not a choice of working branch: the saved preference stays put.
+    void switchBranch(requestedBranch, { persist: false }).catch(() => undefined);
     // Only a new request moves the selector; a later manual switch stands.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestedBranch]);
