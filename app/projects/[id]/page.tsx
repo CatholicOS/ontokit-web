@@ -121,6 +121,12 @@ export default function ProjectViewerPage() {
                 >
                   Changes
                 </Link>
+                <Link
+                  href={`/projects/${projectId}/compare`}
+                  className="inline-flex h-8 items-center rounded-md px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white dark:focus-visible:ring-primary-400"
+                >
+                  Compare
+                </Link>
                 <Link href={`/projects/${projectId}/dashboard`}>
                   <Button variant="ghost" size="sm" title="Project dashboard" className="text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white">
                     <LayoutDashboard className="h-4 w-4" />
@@ -315,6 +321,12 @@ function ViewerContent({
                 className="inline-flex h-8 items-center rounded-md px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 max-md:h-11 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white dark:focus-visible:ring-primary-400"
               >
                 Changes
+              </Link>
+              <Link
+                href={`/projects/${projectId}/compare`}
+                className="inline-flex h-8 items-center rounded-md px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 max-md:h-11 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-white dark:focus-visible:ring-primary-400"
+              >
+                Compare
               </Link>
 
               {/* Dashboard link */}

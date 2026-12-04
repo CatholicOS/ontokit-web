@@ -1,0 +1,260 @@
+import { TooltipProvider } from "@radix-ui/react-tooltip";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import ComparePage from "@/app/projects/[id]/compare/page";
+import type { CompareBackend } from "@/lib/api/compare";
+import { createFixtureBackend } from "@/lib/compare/fixtureBackend";
+import { COMPARE_DEMO_BASE, COMPARE_DEMO_HEAD, buildDemoItems } from "@/lib/compare/fixtures";
+
+const navigation = vi.hoisted(() => ({
+  path: "/projects/project-1/compare",
+  search: "",
+  push: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ id: "project-1" }),
+  usePathname: () => navigation.path,
+  useSearchParams: () => new URLSearchParams(navigation.search),
+  useRouter: () => ({ push: navigation.push }),
+}));
+vi.mock("next-auth/react", () => ({ useSession: () => ({ data: null, status: "unauthenticated" }) }));
+vi.mock("@/components/layout/header", () => ({ Header: () => <header>OntoKit</header> }));
+
+let client: QueryClient;
+let backend: CompareBackend;
+let failCompare: number | undefined;
+let rerenderPage: () => void;
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+async function toResponse(work: () => Promise<unknown>) {
+  try {
+    return json(await work());
+  } catch (error) {
+    const status = (error as { status?: number }).status ?? 500;
+    return new Response((error as Error).message, { status });
+  }
+}
+
+/** Route the typed client's HTTP calls into a fresh in-memory compare backend. */
+function stubApi() {
+  vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    const path = url.pathname.replace("/api/v1/projects/project-1", "");
+    if (path === "/branches") return json({ items: [{ name: COMPARE_DEMO_BASE }, { name: COMPARE_DEMO_HEAD }], default_branch: COMPARE_DEMO_BASE });
+    if (path === "/compare") {
+      if (failCompare) return new Response("boom", { status: failCompare });
+      const params = url.searchParams;
+      return toResponse(() => backend.compare({
+        base: params.get("base")!, head: params.get("head")!, cursor: params.get("cursor") ?? undefined,
+        limit: Number(params.get("limit")) || undefined,
+        change_type: params.getAll("change_type") as never, language: params.getAll("language"),
+        origin: params.getAll("origin") as never, entity_type: params.getAll("entity_type") as never,
+        decision: params.getAll("decision") as never,
+      }));
+    }
+    const { marks, decision, filters, title, change_ids, instruction, ...pair } = body ?? {};
+    if (path === "/compare/decisions") return toResponse(() => backend.setDecisions(pair, marks));
+    if (path === "/compare/decisions/by-filter") return toResponse(() => backend.setDecisionsByFilter(pair, decision, filters));
+    if (path === "/compare/pull-request") return toResponse(() => backend.createPullRequest(pair, title));
+    if (path === "/compare/revisions") return toResponse(() => backend.requestRevision(pair, change_ids, instruction));
+    throw new Error(`Unexpected request: ${url.pathname}`);
+  }));
+}
+
+function renderPage() {
+  const tree = () => (
+    <QueryClientProvider client={client}>
+      <TooltipProvider><ComparePage /></TooltipProvider>
+    </QueryClientProvider>
+  );
+  const view = render(tree());
+  rerenderPage = () => view.rerender(tree());
+  return view;
+}
+
+async function loaded() {
+  await screen.findByRole("heading", { name: /changes across .* entities/ });
+}
+
+function count() {
+  return screen.getByTestId("review-count").textContent;
+}
+
+beforeEach(() => {
+  navigation.search = `?base=${COMPARE_DEMO_BASE}&head=${encodeURIComponent(COMPARE_DEMO_HEAD)}`;
+  navigation.push.mockReset().mockImplementation((href: string) => {
+    navigation.search = new URL(href, "https://example.org").search;
+    rerenderPage?.();
+  });
+  client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  backend = createFixtureBackend({ items: buildDemoItems() });
+  failCompare = undefined;
+  stubApi();
+});
+
+afterEach(() => {
+  cleanup();
+  client.clear();
+  vi.unstubAllGlobals();
+});
+
+describe("Compare page", () => {
+  it("asks for refs when the link has none and defaults the base to the default branch", async () => {
+    navigation.search = "";
+    renderPage();
+    expect(await screen.findByText("Choose a base and a head to compare")).toBeTruthy();
+    await waitFor(() => expect((screen.getByLabelText("Base (original)") as HTMLSelectElement).value).toBe(COMPARE_DEMO_BASE));
+    expect((screen.getByLabelText("Head (draft)") as HTMLSelectElement).value).toBe("");
+  });
+
+  it("explains that a branch cannot be compared with itself", async () => {
+    navigation.search = `?base=main&head=main`;
+    renderPage();
+    expect(await screen.findByText("Base and head are the same branch")).toBeTruthy();
+  });
+
+  it("shows a digest, groups rows by entity, and keeps filters in the URL", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    expect(screen.getByRole("heading", { name: "Lease", level: 3 })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Language" })).toBeTruthy();
+
+    await user.click(within(screen.getByRole("group", { name: "Language" })).getByRole("button", { name: /Spanish \(es\)/ }));
+    expect(navigation.search).toContain("language=es");
+    await waitFor(() => expect(screen.getByRole("button", { name: /Spanish \(es\)/ }).getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(screen.queryByText("Bail")).toBeNull());
+    expect(screen.getByText("Arrendamiento")).toBeTruthy();
+  });
+
+  it("accepts and rejects single changes, keeps a running count, and undoes", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    expect(count()).toContain("0 accepted");
+
+    await user.click(screen.getAllByRole("button", { name: /^Accept: Label added, Spanish/ })[0]);
+    await waitFor(() => expect(count()).toContain("1 accepted"));
+    expect(screen.getAllByRole("button", { name: /^Accept: Label added, Spanish/ })[0].getAttribute("aria-pressed")).toBe("true");
+
+    await user.click(screen.getAllByRole("button", { name: /^Reject: Label added, French/ })[0]);
+    await waitFor(() => expect(count()).toContain("1 rejected"));
+
+    await user.click(screen.getByRole("button", { name: /^Undo: rejected/ }));
+    await waitFor(() => expect(count()).toContain("0 rejected"));
+    expect(count()).toContain("1 accepted");
+  });
+
+  it("bulk-accepts every change matching the active filter after confirming, then undoes it", async () => {
+    const user = userEvent.setup();
+    navigation.search += "&language=es&change_type=label_added";
+    renderPage();
+    await loaded();
+    const spanishLabels = buildDemoItems().filter((item) => item.language === "es" && item.change_type === "label_added").length;
+
+    await user.click(screen.getByRole("button", { name: `Accept matching (${spanishLabels})` }));
+    expect(screen.getByRole("group", { name: "Confirm bulk decision" }).textContent).toContain("Spanish, label added");
+    await user.click(screen.getByRole("button", { name: `Accept ${spanishLabels} changes` }));
+    await waitFor(() => expect(count()).toContain(`${spanishLabels} accepted`));
+
+    await user.click(screen.getByRole("button", { name: /^Undo: accepted/ }));
+    await waitFor(() => expect(count()).toContain("0 accepted"));
+  });
+
+  it("edits a proposed value inline and shows the AI edited origin", async () => {
+    const user = userEvent.setup();
+    navigation.search += "&language=de";
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "Edit proposed value: Label added, German, rdfs:label on Lease" }));
+    const field = screen.getByLabelText("Proposed value (German)");
+    await user.clear(field);
+    await user.type(field, "Mietvertrag über Wohnraum");
+    await user.click(screen.getByRole("button", { name: "Save edit" }));
+
+    const row = await screen.findByRole("listitem", { name: /Label added, German, rdfs:label on Lease/ });
+    await waitFor(() => expect(within(row).getByText("Mietvertrag über Wohnraum")).toBeTruthy());
+    expect(within(row).getByText("AI edited")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: /Restore AI value/ })).toBeTruthy();
+  });
+
+  it("sends selected changes to AI and shows revisions as new proposals in their batch", async () => {
+    const user = userEvent.setup();
+    navigation.search += "&language=es&change_type=label_added";
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole("checkbox", { name: /Label added, Spanish, rdfs:label on Lease/ }));
+    await user.click(screen.getByRole("checkbox", { name: /Label added, Spanish, rdfs:label on Security deposit/ }));
+    expect(screen.getByRole("heading", { name: "Ask AI to revise 2 selected changes" })).toBeTruthy();
+    await user.type(screen.getByLabelText("Instruction"), "Use the full legal term.");
+    await user.click(screen.getByRole("button", { name: "Ask AI to revise" }));
+
+    expect(await screen.findByText("Contrato de arrendamiento")).toBeTruthy();
+    expect(screen.getByText("Depósito en garantía")).toBeTruthy();
+    expect(screen.getAllByText("Batch revise-1")).toHaveLength(2);
+    expect(screen.getAllByText("New")).toHaveLength(2);
+    expect(screen.queryByText("Arrendamiento")).toBeNull();
+  });
+
+  it("creates a pull request from accepted changes", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    expect((screen.getByRole("button", { name: /Create pull request from accepted \(0\)/ }) as HTMLButtonElement).disabled).toBe(true);
+    await user.click(screen.getAllByRole("button", { name: /^Accept: / })[0]);
+    await waitFor(() => expect((screen.getByRole("button", { name: /Create pull request from accepted \(1\)/ }) as HTMLButtonElement).disabled).toBe(false));
+    await user.click(screen.getByRole("button", { name: /Create pull request from accepted/ }));
+    await user.click(screen.getByRole("button", { name: "Create with 1 change" }));
+    expect((await screen.findByRole("link", { name: "Open pull request #41" })).getAttribute("href")).toBe("/projects/project-1/pull-requests/41");
+  });
+
+  it("moves between rows and decides with the keyboard", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const rows = screen.getAllByRole("listitem");
+    rows[0].focus();
+    await user.keyboard("j");
+    expect(document.activeElement).toBe(rows[1]);
+    await user.keyboard("a");
+    await waitFor(() => expect(count()).toContain("1 accepted"));
+    await user.keyboard("u");
+    await waitFor(() => expect(count()).toContain("0 accepted"));
+  });
+
+  it("warns when the draft head moved and reloads on request", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await loaded();
+    const loadedPage = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD });
+    const lease = loadedPage.items.find((item) => item.entity.label === "Lease" && item.language === "es")!;
+    await backend.requestRevision(
+      { base: loadedPage.base, head: loadedPage.head, base_sha: loadedPage.base_sha, head_sha: loadedPage.head_sha },
+      [lease.change_id], "Elsewhere",
+    );
+    await user.click(screen.getAllByRole("button", { name: /^Accept: / })[0]);
+    expect((await screen.findByRole("alert")).textContent).toContain("The draft changed since you loaded it");
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    expect(await screen.findByText("Contrato de arrendamiento")).toBeTruthy();
+  });
+
+  it("shows an error with retry, and an empty state when filters match nothing", async () => {
+    const user = userEvent.setup();
+    failCompare = 403;
+    renderPage();
+    expect(await screen.findByText("Failed to load changes")).toBeTruthy();
+    failCompare = undefined;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await loaded();
+
+    await user.click(screen.getByRole("button", { name: /^Rejected/ }));
+    expect(await screen.findByText("No changes match these filters")).toBeTruthy();
+  });
+});

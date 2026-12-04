@@ -43,3 +43,27 @@ The API endpoints do not exist yet. Build against a typed client and fixtures th
 5. **Fixture-driven demo.** A seeded fixture (original versus AI-enriched draft with translations in at least three languages and added edges) reachable in dev and in the browser tests, so the owner can click through the whole flow. Add Playwright tests for the flow and capture screenshots (desktop and phone width) into the pull request.
 
 Design: apply accessible, dense, review-tool UX (clear hierarchy, strong contrast, no hidden destructive actions, progressive disclosure for long values). Follow the app's existing design system; write the copy yourself and list new strings in the pull request body.
+
+## Result (2026-12-04, web cloud session)
+
+### Units
+
+1. **Compare page: done.** Route `projects/[id]/compare`. It has base and head pickers with a swap button, a digest by change type, language, and origin that doubles as the filters, entity-type and decision filters, and rows grouped by entity with before and after values. The URL holds the refs and every filter. Cursor pages of 100 keep at most 100 rows in the DOM, even across 50,000 changes. The page covers keyboard navigation and its empty, same-branch, loading, error, and not-found states. It wires `components/diff/TripleChange` into edge and parent rows ("Show triple").
+2. **Per-change decisions: done.** Accept and reject toggle per row. Bulk accept, reject, or clear covers every change that matches the active filter, after a confirm step. A running count and progress bar show the totals. Undo replays the server's `previous` marks. "Create pull request from accepted" asks for a title. A stale head (409) shows a reload banner.
+3. **Edit in review: done.** Reviewers edit labels, definitions, and annotations inline. The row then reads "AI edited" and shows the AI value beside the edit. "Restore AI value" reverts the edit.
+4. **AI revise panel (UI only): done.** Reviewers select rows, type an instruction, and submit. Revised changes replace the originals as undecided proposals marked "New" and "Batch revise-N". The request runs against the typed client; the fixture backend mocks the AI.
+5. **Fixture-driven demo: done.** In any non-production build, `/projects/compare-demo/compare` (45 changes over 12 entities; Spanish, French, and German labels; added edges; a new entity; human changes) and `/projects/compare-demo-large/compare` (50,000 changes) run on an in-memory backend, so no API is needed. Playwright covers the whole flow at desktop and phone widths and saves screenshots to `docs/screenshots/compare-review/`.
+
+### Final contract
+
+`docs/api/compare-review-contract.md` holds the final shape. Additions to the sketch: `matching_count`, `summary.by_decision`, `summary.total_changes`, `items[].decision`, `items[].edited_value`, the `decision` filter, the four write endpoints, and 409 `COMPARE_HEAD_MOVED`.
+
+### Evidence
+
+Full counts and exit codes appear in the pull request body.
+
+### Home-lane checks still needed
+
+- Point the page at the real API once API units 1 and 4 land. Reconcile any shape changes with the contract doc.
+- Check the stale-head reload against a real draft branch that moves mid-review.
+- Retarget or rebase this branch if `drain/1120-integration` merges to `dev` first.

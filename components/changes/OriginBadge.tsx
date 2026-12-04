@@ -35,12 +35,12 @@ const originDetails = {
   },
 };
 
-export function OriginBadge({ origin }: { origin: string }) {
+export function OriginBadge({ origin, description }: { origin: string; description?: string }) {
   const knownOrigin = Object.hasOwn(originDetails, origin) ? origin as ChangeOrigin : "human";
-  const { icon: Icon, description, color } = originDetails[knownOrigin];
+  const { icon: Icon, description: defaultDescription, color } = originDetails[knownOrigin];
 
   return (
-    <Tooltip content={description}>
+    <Tooltip content={description ?? defaultDescription}>
       <span
         tabIndex={0}
         className={cn(

@@ -99,7 +99,7 @@ export function TripleChange({ change, className }: TripleChangeProps) {
             <>
               <span className="text-slate-500">&lt;</span>
               <span
-                className="truncate text-green-600 dark:text-green-400"
+                className="truncate text-green-700 dark:text-green-400"
                 title={change.object}
               >
                 {shortenIRI(change.object)}
@@ -108,7 +108,7 @@ export function TripleChange({ change, className }: TripleChangeProps) {
             </>
           ) : (
             <span
-              className="text-amber-600 dark:text-amber-400"
+              className="text-amber-700 dark:text-amber-400"
               title={change.object}
             >
               &ldquo;{change.object}&rdquo;

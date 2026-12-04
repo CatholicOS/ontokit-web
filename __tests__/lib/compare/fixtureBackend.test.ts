@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import type { CompareBackend, ComparePair, CompareResponse } from "@/lib/api/compare";
+import { ApiError } from "@/lib/api/client";
+import { changeId } from "@/lib/compare/changeId";
+import { createFixtureBackend, demoBackend, isCompareDemoProject } from "@/lib/compare/fixtureBackend";
+import { COMPARE_DEMO_BASE, COMPARE_DEMO_HEAD, buildDemoItems, buildLargeItems } from "@/lib/compare/fixtures";
+
+const refs = { base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD };
+const pairOf = (response: CompareResponse): ComparePair => ({
+  base: response.base, head: response.head, base_sha: response.base_sha, head_sha: response.head_sha,
+});
+
+function demo(): CompareBackend {
+  return createFixtureBackend({ items: buildDemoItems() });
+}
+
+describe("changeId", () => {
+  it("is stable for the same inputs and differs when any part changes", () => {
+    const id = changeId("https://folio.example/Lease", "label_added", "rdfs:label", "es", "Arrendamiento");
+    expect(id).toMatch(/^chg_[0-9a-f]{16}$/);
+    expect(changeId("https://folio.example/Lease", "label_added", "rdfs:label", "es", "Arrendamiento")).toBe(id);
+    expect(changeId("https://folio.example/Lease", "label_added", "rdfs:label", "fr", "Arrendamiento")).not.toBe(id);
+  });
+});
+
+describe("demo fixture", () => {
+  it("covers translations in three languages, added edges, and new entities", () => {
+    const items = buildDemoItems();
+    const languages = new Set(items.filter((item) => item.change_type === "label_added").map((item) => item.language));
+    expect([...languages]).toEqual(expect.arrayContaining(["es", "fr", "de"]));
+    expect(items.some((item) => item.change_type === "edge_added")).toBe(true);
+    expect(items.some((item) => item.change_type === "entity_added")).toBe(true);
+    expect(items.some((item) => item.origin === "human")).toBe(true);
+    expect(new Set(items.map((item) => item.change_id)).size).toBe(items.length);
+  });
+
+  it("serves the demo only outside production builds", () => {
+    expect(isCompareDemoProject("compare-demo")).toBe(true);
+    expect(isCompareDemoProject("project-1")).toBe(false);
+    expect(demoBackend("compare-demo")).toBe(demoBackend("compare-demo"));
+  });
+});
+
+describe("fixture backend", () => {
+  it("pages with an opaque cursor and keeps change IDs stable across calls", async () => {
+    const backend = demo();
+    const first = await backend.compare({ ...refs, limit: 10 });
+    const again = await backend.compare({ ...refs, limit: 10 });
+    expect(first.items.map((item) => item.change_id)).toEqual(again.items.map((item) => item.change_id));
+    expect(first.next_cursor).toBe("o:10");
+    const second = await backend.compare({ ...refs, limit: 10, cursor: first.next_cursor! });
+    expect(second.items[0].change_id).not.toBe(first.items[0].change_id);
+    expect(first.matching_count).toBe(first.summary.total_changes);
+  });
+
+  it("filters by language, change type, origin, and decision while the summary covers the whole compare", async () => {
+    const backend = demo();
+    const spanish = await backend.compare({ ...refs, language: ["es"], change_type: ["label_added"] });
+    expect(spanish.items.every((item) => item.language === "es" && item.change_type === "label_added")).toBe(true);
+    expect(spanish.matching_count).toBe(spanish.items.length);
+    expect(spanish.summary.total_changes).toBeGreaterThan(spanish.matching_count);
+    const human = await backend.compare({ ...refs, origin: ["human"] });
+    expect(human.items.every((item) => item.origin === "human")).toBe(true);
+  });
+
+  it("records a decision, reports previous marks for undo, and restores them", async () => {
+    const backend = demo();
+    const loaded = await backend.compare(refs);
+    const target = loaded.items[0];
+    const result = await backend.setDecisions(pairOf(loaded), [{ change_id: target.change_id, decision: "accepted", edited_value: null }]);
+    expect(result.by_decision.accepted).toBe(1);
+    expect(result.previous).toEqual([{ change_id: target.change_id, decision: null, edited_value: null }]);
+    const accepted = await backend.compare({ ...refs, decision: ["accepted"] });
+    expect(accepted.items.map((item) => item.change_id)).toEqual([target.change_id]);
+
+    await backend.setDecisions(pairOf(loaded), result.previous);
+    expect((await backend.compare(refs)).summary.by_decision.accepted).toBe(0);
+  });
+
+  it("marks an edited AI value as ai_edited and keeps the AI value", async () => {
+    const backend = demo();
+    const loaded = await backend.compare({ ...refs, origin: ["ai"], change_type: ["label_added"] });
+    const target = loaded.items[0];
+    await backend.setDecisions(pairOf(loaded), [{ change_id: target.change_id, decision: null, edited_value: "Nuevo" }]);
+    const edited = (await backend.compare({ ...refs, origin: ["ai_edited"] })).items;
+    expect(edited).toHaveLength(1);
+    expect(edited[0]).toMatchObject({ change_id: target.change_id, after: target.after, edited_value: "Nuevo", origin: "ai_edited" });
+  });
+
+  it("applies a bulk decision to every change matching the filter, not just the loaded page", async () => {
+    const backend = demo();
+    const loaded = await backend.compare({ ...refs, limit: 1 });
+    const result = await backend.setDecisionsByFilter(pairOf(loaded), "accepted", { language: ["es"] });
+    const spanish = await backend.compare({ ...refs, language: ["es"] });
+    expect(result.affected).toBe(spanish.matching_count);
+    expect(spanish.items.every((item) => item.decision === "accepted")).toBe(true);
+    expect(result.previous.every((mark) => mark.decision === null)).toBe(true);
+    const again = await backend.setDecisionsByFilter(pairOf(loaded), "accepted", { language: ["es"] });
+    expect(again.affected).toBe(0);
+  });
+
+  it("refuses decisions against a head that moved", async () => {
+    const backend = demo();
+    const loaded = await backend.compare(refs);
+    const stale = { ...pairOf(loaded), head_sha: "0".repeat(40) };
+    await expect(backend.setDecisions(stale, [])).rejects.toMatchObject({ status: 409 });
+    await expect(backend.setDecisions(pairOf(loaded), [{ change_id: "missing", decision: "accepted", edited_value: null }]))
+      .rejects.toBeInstanceOf(ApiError);
+  });
+
+  it("returns AI revisions as new undecided proposals in a new batch and moves the head", async () => {
+    const backend = demo();
+    const loaded = await backend.compare({ ...refs, language: ["es"], change_type: ["label_added"] });
+    const lease = loaded.items.find((item) => item.entity.label === "Lease")!;
+    await backend.setDecisions(pairOf(loaded), [{ change_id: lease.change_id, decision: "rejected", edited_value: null }]);
+    const result = await backend.requestRevision(pairOf(loaded), [lease.change_id], "Use the full legal term.");
+    expect(result.batch_id).toBe("revise-1");
+    expect(result.replaced_change_ids).toEqual([lease.change_id]);
+    expect(result.items[0]).toMatchObject({ after: "Contrato de arrendamiento", origin: "ai", batch_id: "revise-1", decision: null });
+    expect(result.head_sha).not.toBe(loaded.head_sha);
+
+    const after = await backend.compare(refs);
+    expect(after.items.some((item) => item.change_id === lease.change_id)).toBe(false);
+    expect(after.items.some((item) => item.change_id === result.items[0].change_id)).toBe(true);
+    expect(after.summary.total_changes).toBe(loaded.summary.total_changes);
+    await expect(backend.setDecisions(pairOf(loaded), [])).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("creates a pull request only when changes are accepted", async () => {
+    const backend = demo();
+    const loaded = await backend.compare(refs);
+    await expect(backend.createPullRequest(pairOf(loaded), "Title")).rejects.toMatchObject({ status: 422 });
+    await backend.setDecisionsByFilter(pairOf(loaded), "accepted", { language: ["fr"] });
+    const pr = await backend.createPullRequest(pairOf(loaded), "Title");
+    expect(pr.accepted_count).toBeGreaterThan(0);
+  });
+
+  it("holds 50,000 changes and pages them without loading the whole set", async () => {
+    const items = buildLargeItems();
+    expect(items).toHaveLength(50_000);
+    const backend = createFixtureBackend({ items, base: "main", head: "draft" });
+    const started = performance.now();
+    const first = await backend.compare({ base: "main", head: "draft", limit: 100 });
+    const filtered = await backend.compare({ base: "main", head: "draft", language: ["es"], limit: 100 });
+    // Two full scans of 50,000 in-memory rows; generous for slow CI machines.
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(first.items).toHaveLength(100);
+    expect(first.summary.total_changes).toBe(50_000);
+    expect(first.summary.entities_changed).toBe(10_000);
+    expect(filtered.matching_count).toBeGreaterThan(0);
+    expect(filtered.matching_count).toBeLessThan(50_000);
+  });
+});

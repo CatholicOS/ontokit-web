@@ -1,0 +1,522 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useSession } from "next-auth/react";
+import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
+import { AlertTriangle, ArrowLeft, GitCompare, Keyboard, RefreshCw } from "lucide-react";
+import { Header } from "@/components/layout/header";
+import { Button } from "@/components/ui/button";
+import { CompareChangeRow } from "@/components/compare/CompareChangeRow";
+import {
+  BulkActions,
+  CompareDigest,
+  CreatePullRequest,
+  RefPickers,
+  ReviewProgress,
+  RevisePanel,
+  UndoButton,
+} from "@/components/compare/CompareControls";
+import {
+  COMPARE_PAGE_SIZE,
+  normalizeCompareFilters,
+  sanitizeRef,
+  type CompareDecision,
+  type CompareFilters,
+  type CompareItem,
+  type ComparePair,
+  type ComparePullRequestResult,
+  type DecisionMark,
+} from "@/lib/api/compare";
+import { ApiError, getApiErrorMessage } from "@/lib/api/client";
+import { canRevise, changeSummary, countLabel, describeFilters, isEditable, shortIri } from "@/lib/compare/format";
+import { isHeadMovedError, useApplyMarks, useCompare, useCompareBackend, useCompareRefs } from "@/lib/hooks/useCompare";
+import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
+
+const FILTER_KEYS = ["change_type", "language", "origin", "entity_type", "decision"] as const;
+
+interface UndoEntry { label: string; marks: DecisionMark[] }
+
+function groupByEntity(items: CompareItem[]) {
+  const groups: Array<{ iri: string; items: CompareItem[] }> = [];
+  for (const item of items) {
+    const last = groups.at(-1);
+    if (last?.iri === item.entity.iri) last.items.push(item);
+    else groups.push({ iri: item.entity.iri, items: [item] });
+  }
+  return groups;
+}
+
+function isTypingTarget(target: EventTarget) {
+  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+}
+
+export default function ComparePage() {
+  const { data: session } = useSession();
+  const { id } = useParams<{ id: string }>();
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const projectHomeHref = useProjectHomeHref(id);
+  const backend = useCompareBackend(id, session?.accessToken);
+  const refsQuery = useCompareRefs(id, backend);
+  const applyMarks = useApplyMarks(id);
+
+  const urlBase = sanitizeRef(searchParams.get("base"));
+  const urlHead = sanitizeRef(searchParams.get("head"));
+  const base = urlBase ?? (searchParams.has("base") ? undefined : refsQuery.data?.default_base ?? undefined);
+  const head = urlHead ?? (searchParams.has("head") ? undefined : refsQuery.data?.suggested_head ?? undefined);
+  const filters = useMemo(() => normalizeCompareFilters(
+    Object.fromEntries(FILTER_KEYS.map((key) => [key, searchParams.getAll(key)])) as CompareFilters,
+  ), [searchParams]);
+  const filterKey = JSON.stringify([base, head, filters]);
+
+  const [cursors, setCursors] = useState<{ key: string; stack: Array<string | undefined> }>({ key: filterKey, stack: [undefined] });
+  const stack = cursors.key === filterKey ? cursors.stack : [undefined];
+  const cursor = stack.at(-1);
+  const sameRefs = !!base && base === head;
+  const query = base && head && !sameRefs ? { base, head, ...filters, cursor, limit: COMPARE_PAGE_SIZE } : undefined;
+  const compare = useCompare(id, backend, query);
+  const data = compare.data && compare.data.base === base && compare.data.head === head ? compare.data : undefined;
+  const pair: ComparePair | undefined = data && { base: data.base, head: data.head, base_sha: data.base_sha, head_sha: data.head_sha };
+
+  const [busy, setBusy] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+  const [headMoved, setHeadMoved] = useState(false);
+  const [actionError, setActionError] = useState<string>();
+  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [editing, setEditing] = useState<string>();
+  const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const [reviseError, setReviseError] = useState<string>();
+  const [prResult, setPrResult] = useState<ComparePullRequestResult>();
+  const [prError, setPrError] = useState<string>();
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [showKeys, setShowKeys] = useState(false);
+  const rowRefs = useRef<Array<HTMLLIElement | null>>([]);
+  const listHeading = useRef<HTMLHeadingElement>(null);
+
+  const items = useMemo(() => data?.items ?? [], [data]);
+  const groups = useMemo(() => groupByEntity(items), [items]);
+  const scope = describeFilters(filters);
+  const hasFilters = FILTER_KEYS.some((key) => filters[key].length > 0);
+
+  // A new compare pair or filter set starts review state fresh.
+  const pairKey = `${base}…${head}`;
+  const [statePair, setStatePair] = useState(pairKey);
+  if (statePair !== pairKey) {
+    setStatePair(pairKey);
+    setUndoStack([]);
+    setSelected(new Set());
+    setFresh(new Set());
+    setPrResult(undefined);
+    setHeadMoved(false);
+  }
+  useEffect(() => { setActiveIndex(0); }, [filterKey, cursor]);
+
+  // Quick successive filter clicks must build on each other, not on the URL the
+  // router has not committed yet.
+  const latestQuery = useRef(searchParams.toString());
+  useEffect(() => { latestQuery.current = searchParams.toString(); }, [searchParams]);
+
+  function updateUrl(update: (next: URLSearchParams) => void) {
+    const next = new URLSearchParams(latestQuery.current);
+    update(next);
+    const queryString = next.toString();
+    latestQuery.current = queryString;
+    router.push(queryString ? `${pathname}?${queryString}` : pathname, { scroll: false });
+  }
+
+  function toggleFilter(key: keyof CompareFilters, value: string) {
+    updateUrl((next) => {
+      const values = next.getAll(key);
+      next.delete(key);
+      const toggled = values.includes(value) ? values.filter((entry) => entry !== value) : [...values, value];
+      for (const entry of toggled) next.append(key, entry);
+    });
+  }
+
+  function clearFilters() {
+    updateUrl((next) => FILTER_KEYS.forEach((key) => next.delete(key)));
+  }
+
+  const handleError = useCallback((error: unknown, fallback: string) => {
+    if (isHeadMovedError(error)) {
+      setHeadMoved(true);
+    } else {
+      setActionError(getApiErrorMessage(error, fallback));
+    }
+  }, []);
+
+  async function run<T>(action: () => Promise<T>, fallback: string) {
+    if (!pair || busy) return undefined;
+    setBusy(true);
+    setActionError(undefined);
+    try {
+      return await action();
+    } catch (error) {
+      handleError(error, fallback);
+      return undefined;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function decide(item: CompareItem, decision: CompareDecision | null) {
+    const mark = { change_id: item.change_id, decision, edited_value: item.edited_value };
+    const result = await run(() => backend.setDecisions(pair!, [mark]), "Could not save the decision.");
+    if (!result) return;
+    applyMarks([mark], result.by_decision);
+    const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decision on";
+    const label = `${verb.toLowerCase()} ${changeSummary(item)}`;
+    setUndoStack((entries) => [...entries.slice(-49), { label, marks: result.previous }]);
+    setAnnouncement(`${verb}: ${changeSummary(item)}.`);
+  }
+
+  async function saveEdit(item: CompareItem, value: string | null) {
+    const mark = { change_id: item.change_id, decision: item.decision, edited_value: value };
+    const result = await run(() => backend.setDecisions(pair!, [mark]), "Could not save the edit.");
+    if (!result) return;
+    applyMarks([mark], result.by_decision);
+    setEditing(undefined);
+    const label = value === null ? `restored AI value on ${changeSummary(item)}` : `edited ${changeSummary(item)}`;
+    setUndoStack((entries) => [...entries.slice(-49), { label, marks: result.previous }]);
+    setAnnouncement(value === null ? `Restored the AI value: ${changeSummary(item)}.` : `Saved your edit: ${changeSummary(item)}. Origin is now AI edited.`);
+    rowRefs.current[items.indexOf(item)]?.focus();
+  }
+
+  async function bulk(decision: CompareDecision | null) {
+    const result = await run(() => backend.setDecisionsByFilter(pair!, decision, filters), "Could not apply the bulk decision.");
+    if (!result) return;
+    applyMarks(result.previous.map((mark) => ({ ...mark, decision })), result.by_decision);
+    const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decisions on";
+    const label = `${verb.toLowerCase()} ${countLabel(result.affected, "change")}${scope ? ` (${scope})` : ""}`;
+    if (result.affected) setUndoStack((entries) => [...entries.slice(-49), { label, marks: result.previous }]);
+    setAnnouncement(`${verb} ${countLabel(result.affected, "change")}.`);
+  }
+
+  async function undo() {
+    const entry = undoStack.at(-1);
+    if (!entry) return;
+    const result = await run(() => backend.setDecisions(pair!, entry.marks), "Could not undo.");
+    if (!result) return;
+    applyMarks(entry.marks, result.by_decision);
+    setUndoStack((entries) => entries.slice(0, -1));
+    setAnnouncement(`Undid: ${entry.label}.`);
+  }
+
+  async function revise(instruction: string) {
+    setReviseError(undefined);
+    if (!pair || busy) return false;
+    setBusy(true);
+    try {
+      const result = await backend.requestRevision(pair, [...selected], instruction);
+      setFresh(new Set(result.items.map((item) => item.change_id)));
+      setSelected(new Set());
+      setUndoStack([]);
+      await compare.refetch();
+      setAnnouncement(`AI revised ${countLabel(result.items.length, "change")} in batch ${result.batch_id}. Review the new proposals.`);
+      return true;
+    } catch (error) {
+      if (isHeadMovedError(error)) handleError(error, "");
+      else setReviseError(getApiErrorMessage(error, "The AI could not revise these changes."));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createPullRequest(title: string) {
+    setPrError(undefined);
+    if (!pair || busy) return;
+    setBusy(true);
+    try {
+      const result = await backend.createPullRequest(pair, title);
+      setPrResult(result);
+      setAnnouncement(`Created pull request #${result.pr_number}.`);
+    } catch (error) {
+      if (isHeadMovedError(error)) handleError(error, "");
+      else setPrError(getApiErrorMessage(error, "Could not create the pull request."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function reloadAfterMove() {
+    setHeadMoved(false);
+    setUndoStack([]);
+    setSelected(new Set());
+    void compare.refetch();
+  }
+
+  function toggleSelect(item: CompareItem) {
+    if (!canRevise(item)) return;
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(item.change_id)) next.delete(item.change_id);
+      else next.add(item.change_id);
+      return next;
+    });
+  }
+
+  function focusRow(index: number) {
+    const bounded = Math.max(0, Math.min(items.length - 1, index));
+    setActiveIndex(bounded);
+    rowRefs.current[bounded]?.focus();
+  }
+
+  function onRowKeyDown(event: KeyboardEvent<HTMLLIElement>, item: CompareItem, index: number) {
+    if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+    const key = event.key;
+    const handled = (() => {
+      if (key === "ArrowDown" || key === "j") { focusRow(index + 1); return true; }
+      if (key === "ArrowUp" || key === "k") { focusRow(index - 1); return true; }
+      if (key === "Home") { focusRow(0); return true; }
+      if (key === "End") { focusRow(items.length - 1); return true; }
+      if (event.target !== event.currentTarget) return false;
+      if (key === "a") { void decide(item, item.decision === "accepted" ? null : "accepted"); return true; }
+      if (key === "r") { void decide(item, item.decision === "rejected" ? null : "rejected"); return true; }
+      if (key === "e" && isEditable(item)) { setEditing(item.change_id); return true; }
+      if (key === "x" || key === " ") { toggleSelect(item); return true; }
+      if (key === "u") { void undo(); return true; }
+      return false;
+    })();
+    if (handled) event.preventDefault();
+  }
+
+  const refs = refsQuery.data?.refs ?? [];
+  const error = compare.error;
+  const notFound = error instanceof ApiError && (error.status === 404 || error.status === 422);
+  const pageStart = (stack.length - 1) * COMPARE_PAGE_SIZE;
+  const counts = data?.summary.by_decision;
+  const status = !query ? "" : compare.isLoading ? "Loading changes." : compare.isError && !data ? "Failed to load changes." : announcement;
+
+  return (
+    <div className="flex min-h-screen flex-col bg-slate-50 dark:bg-slate-950">
+      <Header />
+      <main id="main-content" className="mx-auto w-full max-w-6xl flex-1 space-y-4 px-4 py-6 sm:py-8">
+        <Link
+          href={projectHomeHref}
+          className="inline-flex items-center gap-1 rounded-sm text-sm text-slate-600 hover:text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-400 dark:hover:text-slate-200 dark:focus-visible:ring-primary-400"
+        >
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" />
+          Back to project
+        </Link>
+
+        <div className="space-y-1">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Compare and review</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            Review each change the draft makes to the original. Accepted changes go into a pull request; rejected changes stay out.
+          </p>
+        </div>
+
+        <section aria-label="Branches to compare" className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900 sm:p-5">
+          {refsQuery.isError ? (
+            <p role="alert" className="flex items-center gap-2 text-sm text-red-700 dark:text-red-400">
+              <AlertTriangle aria-hidden="true" className="h-4 w-4" />
+              Could not load branches.
+              <Button type="button" size="sm" variant="outline" onClick={() => void refsQuery.refetch()}>Retry</Button>
+            </p>
+          ) : (
+            <RefPickers
+              refs={refs}
+              base={base}
+              head={head}
+              onChange={(next) => updateUrl((params) => {
+                params.set("base", next.base ?? "");
+                params.set("head", next.head ?? "");
+              })}
+            />
+          )}
+        </section>
+
+        <p role="status" aria-live="polite" className="sr-only">{status}</p>
+
+        {headMoved && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-400 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+            <AlertTriangle aria-hidden="true" className="h-4 w-4" />
+            <span className="flex-1">The draft changed since you loaded it. Your saved decisions stay; reload to review the latest changes.</span>
+            <Button type="button" size="sm" onClick={reloadAfterMove} className="gap-1"><RefreshCw aria-hidden="true" className="h-4 w-4" />Reload</Button>
+          </div>
+        )}
+        {actionError && (
+          <p role="alert" className="flex items-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
+            <AlertTriangle aria-hidden="true" className="h-4 w-4" />
+            {actionError}
+          </p>
+        )}
+
+        {!query ? (
+          <div className="space-y-2 rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
+            <GitCompare aria-hidden="true" className="mx-auto h-5 w-5 text-slate-500 dark:text-slate-400" />
+            <p className="text-sm font-medium text-slate-900 dark:text-white">
+              {sameRefs ? "Base and head are the same branch" : refsQuery.isLoading ? "Loading branches…" : "Choose a base and a head to compare"}
+            </p>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {sameRefs ? "Pick a different head, such as the AI draft branch." : "The base holds the original; the head holds the draft to review."}
+            </p>
+          </div>
+        ) : compare.isLoading ? (
+          <div aria-hidden="true" className="space-y-3 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-700 dark:bg-slate-900">
+            {[0, 1, 2, 3].map((row) => (
+              <div key={row} className="space-y-2 border-b border-slate-100 pb-3 last:border-0 dark:border-slate-800">
+                <div className="h-4 w-40 animate-pulse rounded-sm bg-slate-200 dark:bg-slate-700" />
+                <div className="h-3 w-72 max-w-full animate-pulse rounded-sm bg-slate-200 dark:bg-slate-700" />
+              </div>
+            ))}
+          </div>
+        ) : !data ? (
+          <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
+            <p className="flex items-center justify-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
+              <AlertTriangle aria-hidden="true" className="h-4 w-4" />
+              {notFound ? "These branches could not be compared" : "Failed to load changes"}
+            </p>
+            {notFound && <p className="text-sm text-slate-600 dark:text-slate-400">{getApiErrorMessage(error, "Check that both branches still exist.")}</p>}
+            <Button type="button" size="sm" onClick={() => void compare.refetch()}>Retry</Button>
+          </div>
+        ) : (
+          <>
+            <CompareDigest summary={data.summary} filters={filters} onToggle={toggleFilter} onClear={clearFilters} />
+
+            <section aria-label="Review actions" className="z-10 space-y-3 rounded-lg sm:sticky sm:top-0 border border-slate-200 bg-white/95 p-3 shadow-xs backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95 sm:p-4">
+              <div className="flex flex-wrap items-center gap-3">
+                {counts && <ReviewProgress counts={counts} />}
+                <UndoButton label={undoStack.at(-1)?.label} disabled={busy} onUndo={() => void undo()} />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <BulkActions matching={data.matching_count} scope={scope} disabled={busy || headMoved || compare.isPlaceholderData} onBulk={(decision) => void bulk(decision)} />
+                <CreatePullRequest
+                  projectId={id}
+                  accepted={counts?.accepted ?? 0}
+                  head={data.head}
+                  busy={busy}
+                  result={prResult}
+                  error={prError}
+                  onCreate={(title) => void createPullRequest(title)}
+                />
+              </div>
+            </section>
+
+            <RevisePanel
+              selectedCount={selected.size}
+              busy={busy}
+              error={reviseError}
+              onSubmit={revise}
+              onClear={() => setSelected(new Set())}
+            />
+
+            <section aria-labelledby="compare-list-heading" aria-busy={compare.isFetching} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-700 sm:px-5">
+                <h2 id="compare-list-heading" ref={listHeading} tabIndex={-1} className="font-semibold text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-white">
+                  Changes by entity
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400">
+                  {data.matching_count === 0 ? "No matching changes"
+                    : `${(pageStart + 1).toLocaleString("en-US")}–${(pageStart + items.length).toLocaleString("en-US")} of ${countLabel(data.matching_count, "matching change")}`}
+                </p>
+                <button
+                  type="button"
+                  aria-expanded={showKeys}
+                  aria-controls="compare-keys"
+                  onClick={() => setShowKeys(!showKeys)}
+                  className="inline-flex items-center gap-1 rounded-sm text-sm text-slate-700 hover:text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-300 dark:hover:text-white"
+                >
+                  <Keyboard aria-hidden="true" className="h-4 w-4" />
+                  Keyboard shortcuts
+                </button>
+              </div>
+              {showKeys && (
+                <dl id="compare-keys" className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 border-b border-slate-200 px-4 py-3 text-sm text-slate-700 dark:border-slate-700 dark:text-slate-300 sm:grid-cols-[auto_1fr_auto_1fr] sm:px-5">
+                  {[["↓ or J", "Next change"], ["↑ or K", "Previous change"], ["A", "Accept or clear"], ["R", "Reject or clear"], ["E", "Edit proposed value"], ["X or Space", "Select for AI revision"], ["U", "Undo last decision"], ["Ctrl+Enter", "Save an edit"]].map(([keys, action]) => (
+                    <div key={keys} className="contents">
+                      <dt><kbd className="rounded-sm border border-slate-300 px-1 font-mono text-xs dark:border-slate-600">{keys}</kbd></dt>
+                      <dd>{action}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+
+              {items.length === 0 ? (
+                <div className="space-y-2 p-8 text-center">
+                  <p className="text-sm font-medium text-slate-900 dark:text-white">
+                    {hasFilters ? "No changes match these filters" : "No differences between these branches"}
+                  </p>
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {hasFilters ? "Clear a filter to see more changes." : "The head matches the base, so there is nothing to review."}
+                  </p>
+                  {hasFilters && <Button type="button" size="sm" variant="outline" onClick={clearFilters}>Clear filters</Button>}
+                </div>
+              ) : (
+                <div>
+                  {groups.map((group) => {
+                    const entity = group.items[0].entity;
+                    return (
+                      <section key={`${group.iri}-${group.items[0].change_id}`} aria-labelledby={`entity-${group.items[0].change_id}`} className="border-b border-slate-200 last:border-0 dark:border-slate-700">
+                        <div className="flex flex-wrap items-baseline gap-x-2 bg-slate-50 px-4 py-2 dark:bg-slate-800/60 sm:px-5">
+                          <h3 id={`entity-${group.items[0].change_id}`} className="font-semibold text-slate-900 dark:text-white">{entity.label ?? shortIri(entity.iri)}</h3>
+                          <span className="text-xs capitalize text-slate-600 dark:text-slate-400">{entity.type}</span>
+                          <span className="min-w-0 truncate font-mono text-xs text-slate-500 dark:text-slate-400" title={entity.iri}>{entity.iri}</span>
+                          <span className="ml-auto text-xs text-slate-600 dark:text-slate-400">{countLabel(group.items.length, "change")}</span>
+                        </div>
+                        <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {group.items.map((item) => {
+                            const index = items.indexOf(item);
+                            return (
+                              <CompareChangeRow
+                                key={item.change_id}
+                                ref={(element) => { rowRefs.current[index] = element; }}
+                                item={item}
+                                isFresh={fresh.has(item.change_id)}
+                                isSelected={selected.has(item.change_id)}
+                                isEditing={editing === item.change_id}
+                                isBusy={busy || headMoved}
+                                tabIndex={index === activeIndex ? 0 : -1}
+                                onFocusRow={() => setActiveIndex(index)}
+                                onKeyDown={(event) => onRowKeyDown(event, item, index)}
+                                onDecide={(decision) => void decide(item, decision)}
+                                onToggleSelect={() => toggleSelect(item)}
+                                onStartEdit={() => setEditing(item.change_id)}
+                                onCancelEdit={() => { setEditing(undefined); rowRefs.current[index]?.focus(); }}
+                                onSaveEdit={(value) => void saveEdit(item, value)}
+                              />
+                            );
+                          })}
+                        </ul>
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
+
+              {(stack.length > 1 || data.next_cursor) && (
+                <nav aria-label="Change pages" className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-700 sm:px-5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={stack.length <= 1 || compare.isFetching}
+                    onClick={() => { setCursors({ key: filterKey, stack: stack.slice(0, -1) }); listHeading.current?.focus(); }}
+                  >
+                    Previous
+                  </Button>
+                  <span className="text-sm text-slate-600 dark:text-slate-400">
+                    Page {stack.length.toLocaleString("en-US")} of {Math.max(1, Math.ceil(data.matching_count / COMPARE_PAGE_SIZE)).toLocaleString("en-US")}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!data.next_cursor || compare.isFetching}
+                    onClick={() => { setCursors({ key: filterKey, stack: [...stack, data.next_cursor ?? undefined] }); listHeading.current?.focus(); }}
+                  >
+                    Next
+                  </Button>
+                </nav>
+              )}
+            </section>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
