@@ -306,20 +306,6 @@ export default function ComparePage() {
     if (!pair || actionsBlocked) return;
     setBusy(true);
     try {
-      const stored = await backend.listDecisions(pair);
-      if (activePair.current !== pairContext) return;
-      if (stored.base_sha !== pair.base_sha || stored.head_sha !== pair.head_sha) {
-        setHeadMoved(true);
-        return;
-      }
-      const staleAccepted = stored.items.filter((mark) =>
-        !mark.orphaned && mark.decision === "accepted"
-        && (mark.stale || mark.head_sha !== pair.head_sha || mark.base_sha !== pair.base_sha),
-      ).length;
-      if (staleAccepted) {
-        setPrError(`Review ${countLabel(staleAccepted, "previously accepted change")} from older refs before creating the pull request. Open the Accepted filter, then accept again or reject. For a moved base, clear the marks before accepting again.`);
-        return;
-      }
       const result = await backend.createPullRequest(pair, title);
       if (activePair.current !== pairContext) return;
       setPrResult(result);
@@ -439,7 +425,9 @@ export default function ComparePage() {
         {needsReload && (
           <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-400 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
             <AlertTriangle aria-hidden="true" className="h-4 w-4" />
-            <span className="flex-1">The compared refs changed since you loaded them. Reload to review the latest changes and check earlier decisions.</span>
+            <span className="flex-1">{cursorExpired
+              ? getApiErrorMessage(compare.error, "These pages changed. Reload to start from the first page.")
+              : "The compared refs changed since you loaded them. Reload to review the latest changes and check earlier decisions."}</span>
             <Button type="button" size="sm" disabled={busy} onClick={() => void reloadAfterMove()} className="gap-1"><RefreshCw aria-hidden="true" className="h-4 w-4" />Reload</Button>
           </div>
         )}

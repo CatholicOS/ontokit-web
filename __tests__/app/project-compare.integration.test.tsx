@@ -459,13 +459,27 @@ describe("Compare page", () => {
     const target = first.items.find((item) => item.after?.kind === "literal")!;
     await backend.requestRevision!(first, [target.change_id], "Elsewhere");
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("The compared refs changed"));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("The compared refs moved since the first page"));
     await user.click(screen.getByRole("button", { name: "Reload" }));
     await screen.findByText("1–100 of 201 matching changes");
     expect(screen.getByRole("button", { name: "Previous" })).toHaveProperty("disabled", true);
   });
 
-  it("does not submit a pull request with stale accepted marks and lets the reviewer reaffirm them", async () => {
+  it("identifies a membership conflict when another reviewer changes a filtered page", async () => {
+    const user = userEvent.setup();
+    backend = createFixtureBackend({ items: buildLargeItems(201) });
+    navigation.search += "&decision=undecided";
+    renderPage();
+    await loaded();
+    const first = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD });
+    await backend.setDecisions(first, [{ change_id: first.items[0].change_id, decision: "accepted" }]);
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("The matching changes shifted"));
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await screen.findByText("1–100 of 200 matching changes");
+  });
+
+  it("surfaces the API refusal to apply stale accepted marks and lets the reviewer reaffirm them", async () => {
     const user = userEvent.setup();
     const first = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD });
     const contract = first.items.find((item) => item.entity.label === "Contract" && item.language === "es")!;
@@ -476,8 +490,11 @@ describe("Compare page", () => {
     await loaded();
     await user.click(screen.getByRole("button", { name: /Create pull request from accepted/ }));
     await user.click(screen.getByRole("button", { name: "Create with 1 change" }));
-    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("Review 1 previously accepted change"));
-    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/compare/apply"))).toBe(false);
+    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("Review those changes again"));
+    expect(screen.queryByRole("link", { name: /Open pull request/ })).toBeNull();
+    const paths = vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url)).pathname);
+    expect(paths).toContain("/api/v1/projects/project-1/compare/apply");
+    expect(paths).not.toContain("/api/v1/projects/project-1/compare/decisions");
     const row = screen.getByRole("listitem", { name: /Label added, Spanish, rdfs:label on Contract/ });
     expect(within(row).getByText("Needs review")).toBeTruthy();
     await user.click(within(row).getByRole("button", { name: /^Accept:/ }));

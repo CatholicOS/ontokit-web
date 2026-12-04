@@ -12,7 +12,10 @@ export function changeId(
   language: string | null,
   value: string | null,
 ) {
-  const input = [entityIri, changeType, property ?? "", language ?? "", value ?? ""].join("\u001f");
+  return fixtureFingerprint(JSON.stringify([entityIri, changeType, property, language, value]));
+}
+
+export function fixtureFingerprint(input: string) {
   let hash = 0xcbf29ce484222325n;
   const prime = 0x100000001b3n;
   const mask = 0xffffffffffffffffn;

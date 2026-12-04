@@ -16,7 +16,7 @@ import {
   type StoredDecision,
 } from "@/lib/api/compare";
 import { ApiError } from "@/lib/api/client";
-import { changeId } from "./changeId";
+import { changeId, fixtureFingerprint } from "./changeId";
 import { isEditable } from "./format";
 import {
   COMPARE_DEMO_BASE,
@@ -74,8 +74,8 @@ export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = C
   function view(entry: CompareItem): CompareItem {
     const mark = marks.get(entry.change_id);
     if (!mark) return entry;
-    const { decision, edited_value, comment, user_id, updated_at, head_sha } = mark;
-    return { ...entry, decision: { decision, edited_value, comment, user_id, updated_at, stale: head_sha !== headSha() } };
+    const { decision, edited_value, comment, user_id, updated_at, base_sha, head_sha } = mark;
+    return { ...entry, decision: { decision, edited_value, comment, user_id, updated_at, stale: base_sha !== baseSha || head_sha !== headSha() } };
   }
 
   function matches(entry: CompareItem, filters: Required<CompareFilters>) {
@@ -125,11 +125,19 @@ export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = C
     compare: (query) => wait((): CompareResponse => {
       checkRefs(query);
       const filters = normalizeCompareFilters(query);
-      const fingerprint = JSON.stringify(Object.values(filters).map((values) => [...values].sort()));
-      const filterId = changeId(fingerprint, "axiom_added", null, null, null);
+      const viewed = dataset.map(view);
+      const matching = viewed.filter((entry) => matches(entry, filters));
+      const { language, ...otherFilters } = filters;
+      const filterId = fixtureFingerprint(JSON.stringify([
+        ...Object.values(otherFilters).map((values) => [...values].sort()),
+        language.map((tag) => tag.toLowerCase()).sort(),
+      ]));
+      const membership = filters.origin.length || filters.decision.length
+        ? fixtureFingerprint(matching.map(({ change_id }) => change_id).join(""))
+        : null;
       let offset = 0;
       if (query.cursor) {
-        let cursor: { offset: number; base: string; head: string; filter: string };
+        let cursor: { offset: number; base: string; head: string; filter: string; membership: string | null };
         try {
           cursor = JSON.parse(atob(query.cursor));
         } catch {
@@ -140,10 +148,11 @@ export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = C
         if (cursor.base !== baseSha || cursor.head !== headSha()) {
           throw apiError(409, "The compared refs moved since the first page; restart from the first page.");
         }
+        if (cursor.membership !== membership) {
+          throw apiError(409, "The matching changes shifted since the first page; restart from the first page.");
+        }
         offset = cursor.offset;
       }
-      const viewed = dataset.map(view);
-      const matching = viewed.filter((entry) => matches(entry, filters));
       const limit = Math.min(query.limit ?? COMPARE_PAGE_SIZE, MAX_COMPARE_PAGE_SIZE);
       const page = matching.slice(offset, offset + limit);
 
@@ -170,7 +179,7 @@ export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = C
         },
         total: matching.length,
         items: page,
-        next_cursor: offset + limit < matching.length ? btoa(JSON.stringify({ offset: offset + limit, base: baseSha, head: headSha(), filter: filterId })) : null,
+        next_cursor: offset + limit < matching.length ? btoa(JSON.stringify({ offset: offset + limit, base: baseSha, head: headSha(), filter: filterId, membership })) : null,
       };
     }),
 
@@ -194,14 +203,17 @@ export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = C
       return {
         base, head, base_sha: baseSha, head_sha: headSha(),
         items: [...marks.values()].sort((a, b) => a.change_id.localeCompare(b.change_id)).map((mark) => ({
-          ...mark, stale: mark.head_sha !== headSha(), orphaned: !ids.has(mark.change_id),
+          ...mark, stale: mark.base_sha !== baseSha || mark.head_sha !== headSha(), orphaned: !ids.has(mark.change_id),
         })),
       };
     }),
 
     createPullRequest: (pair) => wait(() => {
       checkPair(pair);
-      const accepted = dataset.filter((item) => marks.get(item.change_id)?.decision === "accepted");
+      const accepted = dataset.map(view).filter((item) => item.decision?.decision === "accepted");
+      if (accepted.some((item) => item.decision?.stale)) {
+        throw apiError(409, "The compared refs moved since some changes were accepted. Review those changes again.");
+      }
       if (!accepted.length) throw badRequest("No changes are accepted");
       const ids = new Set(accepted.map(({ change_id }) => change_id));
       const missing = [...new Set(accepted.flatMap(({ depends_on }) => depends_on && !ids.has(depends_on) ? [depends_on] : []))].sort();

@@ -54,6 +54,19 @@ describe("fixture backend", () => {
     expect(first.total).toBe(first.summary.total_changes);
   });
 
+  it("expires a decision-filtered cursor when membership shifts, while preserving an unfiltered cursor", async () => {
+    const backend = demo();
+    const query = { ...refs, limit: 1, decision: ["undecided" as const] };
+    const first = await backend.compare(query);
+    const unfiltered = await backend.compare({ ...refs, limit: 1 });
+    await backend.setDecisions(pairOf(first), [{ change_id: first.items[0].change_id, decision: "accepted" }]);
+    await expect(backend.compare({ ...query, cursor: first.next_cursor! })).rejects.toMatchObject({
+      status: 409, detail: "The matching changes shifted since the first page; restart from the first page.",
+    });
+    const next = await backend.compare({ ...refs, limit: 1, cursor: unfiltered.next_cursor! });
+    expect(next.items[0].change_id).not.toBe(unfiltered.items[0].change_id);
+  });
+
   it("filters by language, change type, origin, and decision while the summary covers the whole compare", async () => {
     const backend = demo();
     const spanish = await backend.compare({ ...refs, language: ["es"], change_type: ["label_added"] });
@@ -148,6 +161,19 @@ describe("fixture backend", () => {
     const pr = await backend.createPullRequest(pairOf(loaded), "Title");
     expect(pr.applied).toBe((await backend.compare({ ...refs, language: ["fr"] })).total);
     expect(pr).toMatchObject({ pull_request_number: 41, pull_request_id: expect.any(String), commit_sha: expect.stringMatching(/^[0-9a-f]{40}$/) });
+  });
+
+  it("rejects apply if the current marks contain an acceptance from a previous snapshot", async () => {
+    const backend = demo();
+    const first = await backend.compare(refs);
+    const accepted = first.items.find((item) => item.entity.label === "Contract" && item.language === "es")!;
+    const target = first.items.find((item) => item.entity.label === "Lease" && item.language === "es")!;
+    await backend.setDecisions(first, [{ change_id: accepted.change_id, decision: "accepted" }]);
+    await backend.requestRevision!(first, [target.change_id], "Refine");
+    const next = await backend.compare(refs);
+    await expect(backend.createPullRequest(pairOf(next), "Title")).rejects.toMatchObject({
+      status: 409, detail: "The compared refs moved since some changes were accepted. Review those changes again.",
+    });
   });
 
   it("holds 50,000 changes and pages them without loading the whole set", async () => {
