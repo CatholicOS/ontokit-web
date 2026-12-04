@@ -87,7 +87,7 @@ describe("compareApi", () => {
     expect(JSON.parse(init.body)).toEqual({
       ...pair,
       decision: "accepted",
-      filters: { change_type: ["label_added"], language: ["es"], origin: [], entity_type: [], decision: [] },
+      filters: { change_type: ["label_added"], language: ["es"], origin: [], entity_type: [], decision: [], entity: [] },
     });
   });
 

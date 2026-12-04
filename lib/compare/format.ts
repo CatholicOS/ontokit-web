@@ -1,4 +1,4 @@
-import type { CompareChangeType, CompareFilters, CompareItem, CompareOrigin, CompareDecisionFilter, CompareEntityType } from "@/lib/api/compare";
+import type { CompareChangeType, CompareItem, CompareOrigin, CompareDecisionFilter, CompareEntityType, NormalizedCompareFilters } from "@/lib/api/compare";
 
 export const CHANGE_TYPE_LABELS: Record<CompareChangeType, string> = {
   entity_added: "Entity added",
@@ -29,7 +29,7 @@ export const ENTITY_TYPE_FILTER_LABELS: Record<CompareEntityType, string> = {
   property: "Properties",
   individual: "Individuals",
 };
-export const DECISION_FILTER_LABELS: Record<CompareDecisionFilter, string> = { undecided: "Undecided", pending: "Pending", accepted: "Accepted", rejected: "Rejected" };
+export const DECISION_FILTER_LABELS: Record<CompareDecisionFilter, string> = { undecided: "Undecided", pending: "Pending", accepted: "Accepted", rejected: "Rejected", needs_renewal: "Needs renewal" };
 
 const PREFIXES: Array<[string, string]> = [
   ["http://www.w3.org/2000/01/rdf-schema#", "rdfs:"],
@@ -75,7 +75,7 @@ export function canRevise(item: CompareItem) {
 }
 
 /** Plain-language scope for bulk actions, e.g. "Spanish, label added changes from AI". */
-export function describeFilters(filters: Required<CompareFilters>) {
+export function describeFilters(filters: NormalizedCompareFilters) {
   const parts: string[] = [];
   if (filters.language.length) parts.push(filters.language.map(languageName).join(" or "));
   if (filters.change_type.length) parts.push(filters.change_type.map((type) => CHANGE_TYPE_LABELS[type].toLowerCase()).join(" or "));
@@ -108,4 +108,44 @@ export function countLabel(count: number, singular: string, plural = `${singular
 export function entityTypeLabel(type: string | null | undefined): string {
   const words = (type ?? "").replaceAll("_", " ").trim();
   return words ? words[0].toUpperCase() + words.slice(1) : "";
+}
+
+function nameList(labels: string[]) {
+  const unique = [...new Set(labels)];
+  const shown = unique.slice(0, 3).join(", ");
+  return unique.length > 3 ? `${shown}, and ${countLabel(unique.length - 3, "other")}` : shown;
+}
+
+/** The words a decision confirmation shows, built from the API's preview so every count is the server's. */
+export function confirmationCopy(confirmation: {
+  kind: "single" | "bulk";
+  decision: "accepted" | "rejected" | "pending";
+  preview: import("@/lib/api/compare").DecisionPreview;
+  scope?: string;
+  overwrite: boolean;
+  filters?: { subtree?: string };
+  again?: "refs_moved" | "count_changed" | "closure_changed";
+}) {
+  const { decision, preview } = confirmation;
+  const verb = decision === "accepted" ? "Accept" : decision === "rejected" ? "Reject" : "Clear decisions on";
+  const total = preview.will_change + preview.closure.length;
+  const lines: string[] = [];
+  if (confirmation.again === "refs_moved") lines.push("The draft changed after you confirmed. Check the counts, then confirm again.");
+  else if (confirmation.again) lines.push("The counts changed after you confirmed. Check them, then confirm again.");
+  if (confirmation.kind === "bulk") {
+    lines.push(confirmation.scope ? `Covers ${countLabel(preview.will_change, "change")} matching ${confirmation.scope}.` : `Covers ${countLabel(preview.will_change, "change")}.`);
+  }
+  if (preview.closure.length) {
+    const linked = countLabel(preview.closure.length, "linked change");
+    const also = decision === "accepted" ? "Also accepts" : decision === "rejected" ? "Also rejects" : "Also clears";
+    lines.push(`${also} ${linked} on ${nameList(preview.closure.map(({ label }) => label))}.`);
+  }
+  if (preview.reverses_rejections.length) lines.push(`Reverses your rejection of ${nameList(preview.reverses_rejections.map(({ label }) => label))}.`);
+  if (preview.overrides_acceptances.length) lines.push(`Replaces ${countLabel(preview.overrides_acceptances.length, "acceptance")} you already made on those changes.`);
+  if (confirmation.overwrite && decision !== "pending") lines.push(`Replaces ${countLabel(preview.will_overwrite, "earlier decision")}.`);
+  else if (confirmation.kind === "bulk" && decision !== "pending") lines.push("Earlier decisions and edits stay as they are.");
+  if (confirmation.filters?.subtree && preview.multi_parent_entities.length) {
+    lines.push(`${countLabel(preview.multi_parent_entities.length, "class", "classes")} here also ${preview.multi_parent_entities.length === 1 ? "sits" : "sit"} under another parent.`);
+  }
+  return { title: `${verb} ${countLabel(total, "change")}?`, lines, confirmLabel: `${verb} ${countLabel(total, "change")}`, total };
 }

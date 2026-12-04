@@ -6,7 +6,7 @@ import { OriginBadge } from "@/components/changes/OriginBadge";
 import { TripleChange } from "@/components/diff";
 import { Button } from "@/components/ui/button";
 import type { CompareDecision, CompareItem, CompareValue } from "@/lib/api/compare";
-import { MAX_EDITED_VALUE_LENGTH } from "@/lib/api/compare";
+import { MAX_EDITED_VALUE_LENGTH, needsRenewal } from "@/lib/api/compare";
 import {
   CHANGE_TYPE_LABELS,
   canRevise,
@@ -102,7 +102,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
   const isEdge = ["edge", "parent"].includes(changeTarget(item));
   const tripleObject = (item.after ?? item.before)?.value;
   const languageText = item.language ? languageName(item.language) : null;
-  const stale = mark?.stale === true;
+  const stale = needsRenewal(mark);
   const decisionText = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : decision === "pending" ? "Pending" : "Undecided";
 
   function startEdit() {
