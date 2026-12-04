@@ -1,5 +1,6 @@
 "use client";
 
+import { useReviewNavigationGuard } from "@/components/review/ReviewModeProvider";
 import type { AcceptedSuggestionProvenance } from "@/lib/ontology/suggestionProvenance";
 
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
@@ -347,12 +348,13 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
   }, [undoAction, toast, handleUndo, clearUndo]);
 
   const { reviewView, onReviewViewChange } = props;
+  const guardReviewNavigation = useReviewNavigationGuard();
   const [ownViewMode, setOwnViewMode] = useState<DeveloperView>("tree");
   const viewMode: DeveloperView = reviewView ?? ownViewMode;
   const setViewMode = useCallback((mode: DeveloperView) => {
     if (!reviewView) setOwnViewMode(mode);
-    else if (mode !== "source" && mode !== reviewView) onReviewViewChange?.(mode);
-  }, [reviewView, onReviewViewChange]);
+    else if (mode !== "source" && mode !== reviewView) guardReviewNavigation(() => onReviewViewChange?.(mode));
+  }, [reviewView, onReviewViewChange, guardReviewNavigation]);
   const [detailTab, setDetailTab] = useState("detail");
   const toolbarRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -410,6 +412,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
         }
         // Review keeps the view the reviewer chose while Previous and Next move.
         if (!reviewView) setViewMode("tree");
+        else setDetailTab("detail");
       }
       if (type === "property") {
         setActiveTab("properties");
@@ -486,8 +489,10 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
   });
 
   const handleSearchSelect = (iri: string) => {
-    baseSearchSelect(iri);
-    closeSearch();
+    guardReviewNavigation(() => {
+      baseSearchSelect(iri);
+      closeSearch();
+    });
   };
 
   // Preload source on hover
@@ -618,7 +623,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
             {/* Left Panel - Entity Tree/List with tabs */}
             <div className="flex shrink-0 flex-col bg-white max-md:w-full! dark:bg-slate-800" style={{ width: treePanelWidth }}>
               {/* Entity Type Tabs */}
-              <EntityTabBar activeTab={activeTab} onTabChange={setActiveTab} />
+              <EntityTabBar activeTab={activeTab} onTabChange={(tab) => guardReviewNavigation(() => setActiveTab(tab))} />
 
               {/* Toolbar: add + expand/collapse + search */}
               <EntityTreeToolbar
@@ -690,7 +695,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
                             <ClassTree
                               nodes={nodes}
                               selectedIri={selectedIri}
-                              onSelect={selectNode}
+                              onSelect={(iri) => guardReviewNavigation(() => selectNode(iri))}
                               onSuggest={suggestFromTree}
                               suggestLockedReason={llmSuggestionLockedReason || classAcceptanceLockedReason}
                               onExpand={expandNode}
@@ -726,7 +731,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
                       accessToken={accessToken}
                       branch={activeBranch}
                       selectedIri={selectedPropertyIri}
-                      onSelect={setSelectedPropertyIri}
+                      onSelect={(iri) => guardReviewNavigation(() => setSelectedPropertyIri(iri))}
                       onNodesLoaded={setPropertyNodes}
                     />
                   )}
@@ -737,7 +742,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
                       accessToken={accessToken}
                       branch={activeBranch}
                       selectedIri={selectedIndividualIri}
-                      onSelect={setSelectedIndividualIri}
+                      onSelect={(iri) => guardReviewNavigation(() => setSelectedIndividualIri(iri))}
                     />
                   )}
                 </div>
@@ -754,7 +759,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
             />
 
             {/* Center Panel - Entity Details */}
-            <Tabs.Root value={detailTab} onValueChange={setDetailTab} className="flex min-w-0 flex-1 flex-col bg-white dark:bg-slate-800">
+            <Tabs.Root value={detailTab} onValueChange={(tab) => guardReviewNavigation(() => setDetailTab(tab))} className="flex min-w-0 flex-1 flex-col bg-white dark:bg-slate-800">
               <Tabs.List aria-label="Entity detail view" className="flex shrink-0 border-b border-slate-200 dark:border-slate-700">
                 {[{ value: "detail", label: "Detail" }, { value: "source", label: "Entity source" }].map(tab => (
                   <Tabs.Trigger key={tab.value} value={tab.value} className="border-b-2 border-transparent px-4 py-2 text-sm font-medium text-slate-500 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary-600 data-[state=active]:border-primary-600 data-[state=active]:text-primary-600 dark:text-slate-400 dark:data-[state=active]:border-primary-400 dark:data-[state=active]:text-primary-400">{tab.label}</Tabs.Trigger>
