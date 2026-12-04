@@ -13,6 +13,8 @@ const navigation = vi.hoisted(() => ({
   search: "",
   push: vi.fn(),
   demo: false,
+  account: "reviewer" as string | null,
+  authLoading: false,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -21,7 +23,12 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(navigation.search),
   useRouter: () => ({ push: navigation.push }),
 }));
-vi.mock("next-auth/react", () => ({ useSession: () => ({ data: null, status: "unauthenticated" }) }));
+vi.mock("next-auth/react", () => ({
+  useSession: () => ({
+    data: navigation.account ? { user: { id: navigation.account }, accessToken: "test-bearer" } : null,
+    status: navigation.authLoading ? "loading" : navigation.account ? "authenticated" : "unauthenticated",
+  }),
+}));
 vi.mock("@/components/layout/header", () => ({ Header: () => <header>OntoKit</header> }));
 
 vi.mock("@/lib/hooks/useCompare", async (importOriginal) => {
@@ -39,6 +46,7 @@ let client: QueryClient;
 let backend: CompareBackend;
 let failCompare: number | undefined;
 let failApply: string | undefined;
+let reviewRole: string;
 let rerenderPage: () => void;
 
 function json(body: unknown, status = 200) {
@@ -60,6 +68,7 @@ function stubApi() {
     const url = new URL(String(input));
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
     const path = url.pathname.replace("/api/v1/projects/project-1", "");
+    if (!path) return json({ id: "project-1", user_role: reviewRole });
     if (path === "/branches") return json({ items: [{ name: COMPARE_DEMO_BASE }, { name: COMPARE_DEMO_HEAD }], default_branch: COMPARE_DEMO_BASE });
     if (path === "/compare") {
       if (failCompare) return new Response("boom", { status: failCompare });
@@ -106,6 +115,9 @@ function count() {
 
 beforeEach(() => {
   navigation.demo = false;
+  navigation.account = "reviewer";
+  navigation.authLoading = false;
+  reviewRole = "editor";
   navigation.search = `?base=${COMPARE_DEMO_BASE}&head=${encodeURIComponent(COMPARE_DEMO_HEAD)}`;
   navigation.push.mockReset().mockImplementation((href: string) => {
     navigation.search = new URL(href, "https://example.org").search;
@@ -138,6 +150,32 @@ describe("Compare page", () => {
     await loaded();
     expect(screen.getByText("Arrendamiento")).toBeTruthy();
     expect(screen.queryByRole("checkbox", { name: /^Select for AI revision:/ })).toBeNull();
+  });
+
+  it.each(["anonymous", "viewer"])("shows read-only changes to a %s without issuing decision writes", async (identity) => {
+    navigation.account = identity === "anonymous" ? null : identity;
+    reviewRole = "viewer";
+    renderPage();
+    await loaded();
+    expect(await screen.findByText(/Only project editors/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Accept: / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Create pull request/ })).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "PUT" || init?.method === "POST")).toBe(false);
+  });
+
+  it("does not issue anonymous ref or compare reads while authentication resolves", async () => {
+    navigation.account = null;
+    navigation.authLoading = true;
+    renderPage();
+    await screen.findByText(/Loading branches/);
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).not.toEqual(expect.arrayContaining([expect.stringMatching(/\/(branches|compare)(\?|$)/)]));
+    navigation.authLoading = false;
+    navigation.account = "reviewer";
+    rerenderPage();
+    await loaded();
+    const [url, init] = vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes("/compare?"))!;
+    expect(url).toBeTruthy();
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer test-bearer");
   });
 
   it("explains that a branch cannot be compared with itself", async () => {

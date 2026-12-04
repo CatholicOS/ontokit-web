@@ -32,7 +32,7 @@ import {
 } from "@/lib/api/compare";
 import { ApiError, getApiErrorMessage } from "@/lib/api/client";
 import { canRevise, changeSummary, countLabel, describeFilters, isEditable, shortIri } from "@/lib/compare/format";
-import { compareKey, isHeadMovedError, useCompare, useCompareBackend, useCompareRefs } from "@/lib/hooks/useCompare";
+import { compareKey, isHeadMovedError, useCompare, useCompareBackend, useComparePermission, useCompareRefs } from "@/lib/hooks/useCompare";
 import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
 
 const FILTER_KEYS = ["change_type", "language", "origin", "entity_type", "decision"] as const;
@@ -63,16 +63,20 @@ function isTypingTarget(target: EventTarget) {
 }
 
 export default function ComparePage() {
-  const { data: session } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const projectHomeHref = useProjectHomeHref(id);
   const backend = useCompareBackend(id, session?.accessToken);
-  const refsQuery = useCompareRefs(id, backend);
   const queryClient = useQueryClient();
   const revisionAvailable = backend.requestRevision !== undefined;
+  const viewer = revisionAvailable ? "demo" : sessionStatus === "loading" ? null
+    : session?.accessToken ? `account:${session.user?.id ?? session.user?.email ?? ""}` : "anonymous";
+  const refsQuery = useCompareRefs(id, backend, viewer);
+  const permission = useComparePermission(id, viewer, session?.accessToken);
+  const canReview = revisionAvailable || (permission.isSuccess && permission.data);
 
   const urlBase = sanitizeRef(searchParams.get("base"));
   const urlHead = sanitizeRef(searchParams.get("head"));
@@ -88,7 +92,7 @@ export default function ComparePage() {
   const cursor = stack.at(-1);
   const sameRefs = !!base && base === head;
   const query = base && head && !sameRefs ? { base, head, ...filters, cursor, limit: COMPARE_PAGE_SIZE } : undefined;
-  const compare = useCompare(id, backend, query);
+  const compare = useCompare(id, backend, query, viewer);
   const data = compare.data && compare.data.base === base && compare.data.head === head ? compare.data : undefined;
   const pair: ComparePair | undefined = data && { base: data.base, head: data.head, base_sha: data.base_sha, head_sha: data.head_sha };
 
@@ -107,9 +111,9 @@ export default function ComparePage() {
   const [showKeys, setShowKeys] = useState(false);
   const cursorExpired = !!cursor && compare.error instanceof ApiError && compare.error.status === 409;
   const needsReload = headMoved || cursorExpired;
-  const snapshot = JSON.stringify([id, base, head, pair?.base_sha, pair?.head_sha]);
+  const snapshot = JSON.stringify([id, viewer, base, head, pair?.base_sha, pair?.head_sha]);
   const currentUndo = undoStack.at(-1)?.snapshot === snapshot ? undoStack.at(-1) : undefined;
-  const actionsBlocked = busy || needsReload || compare.isFetching || compare.isError || compare.isPlaceholderData;
+  const actionsBlocked = !canReview || busy || needsReload || compare.isFetching || compare.isError || compare.isPlaceholderData;
   const rowRefs = useRef<Array<HTMLLIElement | null>>([]);
   const listHeading = useRef<HTMLHeadingElement>(null);
 
@@ -119,7 +123,7 @@ export default function ComparePage() {
   const hasFilters = FILTER_KEYS.some((key) => filters[key].length > 0);
 
   // A new compare pair or filter set starts review state fresh.
-  const pairKey = JSON.stringify([id, base, head]);
+  const pairKey = JSON.stringify([id, viewer, base, head]);
   const [statePair, setStatePair] = useState(pairKey);
   if (statePair !== pairKey) {
     setStatePair(pairKey);
@@ -175,7 +179,7 @@ export default function ComparePage() {
     setActionError(undefined);
     try {
       const result = await action();
-      await queryClient.invalidateQueries({ queryKey: [...compareKey(id), "diff"] });
+      await queryClient.invalidateQueries({ queryKey: [...compareKey(id, viewer), "diff"] });
       return result;
     } catch (error) {
       handleError(error, fallback);
@@ -288,7 +292,7 @@ export default function ComparePage() {
   }
 
   async function restartComparison() {
-    await queryClient.invalidateQueries({ queryKey: [...compareKey(id), "diff"], refetchType: "none" });
+    await queryClient.invalidateQueries({ queryKey: [...compareKey(id, viewer), "diff"], refetchType: "none" });
     setCursors({ key: filterKey, stack: [undefined] });
     if (!cursor) await compare.refetch();
   }
@@ -406,11 +410,11 @@ export default function ComparePage() {
           </p>
         )}
 
-        {!query ? (
+        {!query || viewer === null ? (
           <div className="space-y-2 rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
             <GitCompare aria-hidden="true" className="mx-auto h-5 w-5 text-slate-500 dark:text-slate-400" />
             <p className="text-sm font-medium text-slate-900 dark:text-white">
-              {sameRefs ? "Base and head are the same branch" : refsQuery.isLoading ? "Loading branches…" : "Choose a base and a head to compare"}
+              {sameRefs ? "Base and head are the same branch" : viewer === null || refsQuery.isLoading ? "Loading branches…" : "Choose a base and a head to compare"}
             </p>
             <p className="text-sm text-slate-600 dark:text-slate-400">
               {sameRefs ? "Pick a different head, such as the AI draft branch." : "The base holds the original; the head holds the draft to review."}
@@ -438,7 +442,7 @@ export default function ComparePage() {
           <>
             <CompareDigest summary={data.summary} filters={filters} onToggle={toggleFilter} onClear={clearFilters} />
 
-            <section aria-label="Review actions" className="z-10 space-y-3 rounded-lg sm:sticky sm:top-0 border border-slate-200 bg-white/95 p-3 shadow-xs backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95 sm:p-4">
+            {canReview ? <section aria-label="Review actions" className="z-10 space-y-3 rounded-lg sm:sticky sm:top-0 border border-slate-200 bg-white/95 p-3 shadow-xs backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95 sm:p-4">
               <div className="flex flex-wrap items-center gap-3">
                 {counts && <ReviewProgress counts={counts} />}
                 <UndoButton label={currentUndo?.label} disabled={actionsBlocked} onUndo={() => void undo()} />
@@ -455,7 +459,13 @@ export default function ComparePage() {
                   onCreate={(title) => void createPullRequest(title)}
                 />
               </div>
-            </section>
+            </section> : (
+              <p role="status" className="text-sm text-slate-600 dark:text-slate-400">
+                {permission.isLoading ? "Checking review access…" : permission.isError
+                  ? "Could not check review access. Reload to try again."
+                  : "Only project editors, admins, and owners can save review decisions."}
+              </p>
+            )}
 
             {revisionAvailable && <RevisePanel
               selectedCount={selected.size}
@@ -526,6 +536,7 @@ export default function ComparePage() {
                                 key={item.change_id}
                                 ref={(element) => { rowRefs.current[index] = element; }}
                                 item={item}
+                                canReview={canReview}
                                 revisionAvailable={revisionAvailable}
                                 isFresh={fresh.has(item.change_id)}
                                 isSelected={selected.has(item.change_id)}
@@ -555,7 +566,7 @@ export default function ComparePage() {
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={stack.length <= 1 || actionsBlocked}
+                    disabled={stack.length <= 1 || busy || needsReload || compare.isFetching}
                     onClick={() => { setCursors({ key: filterKey, stack: stack.slice(0, -1) }); listHeading.current?.focus(); }}
                   >
                     Previous
@@ -567,7 +578,7 @@ export default function ComparePage() {
                     type="button"
                     size="sm"
                     variant="outline"
-                    disabled={!data.next_cursor || actionsBlocked}
+                    disabled={!data.next_cursor || busy || needsReload || compare.isFetching}
                     onClick={() => { setCursors({ key: filterKey, stack: [...stack, data.next_cursor ?? undefined] }); listHeading.current?.focus(); }}
                   >
                     Next

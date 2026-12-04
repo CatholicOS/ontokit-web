@@ -66,6 +66,7 @@ export interface CompareChangeRowProps {
   item: CompareItem;
   isFresh: boolean;
   revisionAvailable: boolean;
+  canReview: boolean;
   isSelected: boolean;
   isEditing: boolean;
   isBusy: boolean;
@@ -80,7 +81,7 @@ export interface CompareChangeRowProps {
 }
 
 export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>(function CompareChangeRow({
-  item, isFresh, revisionAvailable, isSelected, isEditing, isBusy, tabIndex,
+  item, isFresh, revisionAvailable, canReview, isSelected, isEditing, isBusy, tabIndex,
   onFocusRow, onKeyDown, onDecide, onToggleSelect, onStartEdit, onCancelEdit, onSaveEdit,
 }, ref) {
   const mark = item.decision;
@@ -239,7 +240,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
         </div>
       </div>
 
-      <div className="flex flex-wrap items-start gap-1.5 pl-7 sm:pl-0">
+      {canReview && <div className="flex flex-wrap items-start gap-1.5 pl-7 sm:pl-0">
         <Button
           type="button"
           size="sm"
@@ -300,7 +301,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
             Restore AI value
           </Button>
         )}
-      </div>
+      </div>}
     </li>
   );
 });
