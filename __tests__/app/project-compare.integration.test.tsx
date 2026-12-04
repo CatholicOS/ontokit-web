@@ -206,6 +206,21 @@ describe("Compare page", () => {
     expect(screen.getByText("Arrendamiento")).toBeTruthy();
   });
 
+  it("lets reviewers apply the API's OWL property types as entity filters", async () => {
+    const user = userEvent.setup();
+    const items = buildDemoItems().map((item) => item.entity.label === "has party"
+      ? { ...item, entity: { ...item.entity, type: "object_property" } }
+      : item);
+    backend = createFixtureBackend({ items });
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "Object properties" }));
+    expect(navigation.search).toContain("entity_type=object_property");
+    await screen.findByText("1–2 of 2 matching changes");
+    const list = screen.getByRole("region", { name: "Changes by entity" });
+    expect(within(list).getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual(["has party"]);
+  });
+
   it("accepts and rejects single changes, keeps a running count, and undoes", async () => {
     const user = userEvent.setup();
     renderPage();

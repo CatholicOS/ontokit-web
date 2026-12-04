@@ -21,7 +21,14 @@ export const CHANGE_TYPE_LABELS: Record<CompareChangeType, string> = {
 };
 
 export const ORIGIN_FILTER_LABELS: Record<CompareOrigin, string> = { human: "Human", ai: "AI", ai_edited: "AI edited" };
-export const ENTITY_TYPE_FILTER_LABELS: Record<CompareEntityType, string> = { class: "Classes", property: "Properties", individual: "Individuals" };
+export const ENTITY_TYPE_FILTER_LABELS: Record<CompareEntityType, string> = {
+  class: "Classes",
+  object_property: "Object properties",
+  datatype_property: "Datatype properties",
+  annotation_property: "Annotation properties",
+  property: "Properties",
+  individual: "Individuals",
+};
 export const DECISION_FILTER_LABELS: Record<CompareDecisionFilter, string> = { undecided: "Undecided", pending: "Pending", accepted: "Accepted", rejected: "Rejected" };
 
 const PREFIXES: Array<[string, string]> = [

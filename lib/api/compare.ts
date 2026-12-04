@@ -24,7 +24,14 @@ export type CompareChangeType = (typeof COMPARE_CHANGE_TYPES)[number];
 export const COMPARE_ORIGINS = ["human", "ai", "ai_edited"] as const;
 export type CompareOrigin = (typeof COMPARE_ORIGINS)[number];
 
-export const COMPARE_ENTITY_TYPES = ["class", "property", "individual"] as const;
+export const COMPARE_ENTITY_TYPES = [
+  "class",
+  "object_property",
+  "datatype_property",
+  "annotation_property",
+  "property",
+  "individual",
+] as const;
 export type CompareEntityType = string;
 
 export const COMPARE_DECISIONS = ["accepted", "rejected", "pending", "undecided"] as const;
