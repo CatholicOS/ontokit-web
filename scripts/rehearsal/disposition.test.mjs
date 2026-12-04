@@ -59,13 +59,18 @@ for (const [name, verifyBackup] of Object.entries({
   failed: async () => { throw new Error('private backup error'); },
   changed: async request => {
     const proof = await backup(request);
-    await writeFile(path.join(request.dir, 'late.json'), 'late synthetic artifact');
+    await writeFile(path.join(request.dir, 'late.json'), 'late synthetic artifact', {mode: 0o600});
     return proof;
   },
 })) test(`${name} backup proof retains private data`, async () => {
   const run = await setup();
   assert.equal((await disposePrivateRun({...run, verifyBackup})).status, 'retained');
   assert.equal(await readFile(path.join(run.dir, 'credentials.json'), 'utf8'), 'synthetic-password');
+  if (name === 'changed') {
+    const late = path.join(run.dir, 'late.json');
+    assert.equal((await lstat(late)).mode & 0o077, 0);
+    assert.equal(await readFile(late, 'utf8'), 'late synthetic artifact');
+  }
 });
 
 test('unsafe retention, symlinks and foreign directories are refused without deletion', async () => {

@@ -1,17 +1,20 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { AlertTriangle, ArrowLeft, GitCompare, Keyboard, RefreshCw } from "lucide-react";
+import { reviewHref } from "@/lib/review/reviewUrl";
+import { AlertTriangle, ArrowLeft, GitCompare, Keyboard, ListTree, Network, RefreshCw } from "lucide-react";
 import { Header } from "@/components/layout/header";
 import { Button } from "@/components/ui/button";
 import { CompareChangeRow } from "@/components/compare/CompareChangeRow";
 import {
   BulkActions,
+  BulkFailureNotice,
   CompareDigest,
+  DecisionConfirmation,
   CreatePullRequest,
   RefPickers,
   ReviewProgress,
@@ -20,34 +23,20 @@ import {
 } from "@/components/compare/CompareControls";
 import {
   COMPARE_PAGE_SIZE,
-  MAX_DECISION_BATCH,
-  MAX_COMPARE_PAGE_SIZE,
+  needsRenewal,
   normalizeCompareFilters,
   sanitizeRef,
   type CompareDecision,
   type CompareFilters,
   type CompareItem,
-  type ComparePair,
-  type ComparePullRequestResult,
-  type DecisionMark,
 } from "@/lib/api/compare";
 import { ApiError, getApiErrorMessage } from "@/lib/api/client";
-import { canRevise, changeControlLabel, changeSummary, countLabel, describeFilters, entityTypeLabel, shortIri } from "@/lib/compare/format";
-import { compareKey, isHeadMovedError, useCompare, useCompareBackend, useComparePermission, useCompareRefs } from "@/lib/hooks/useCompare";
+import { canRevise, changeControlLabel, countLabel, describeFilters, entityTypeLabel, shortIri } from "@/lib/compare/format";
+import { compareKey, useCompare, useCompareBackend, useComparePermission, useCompareRefs } from "@/lib/hooks/useCompare";
+import { useReviewSession } from "@/lib/hooks/useReviewSession";
 import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
 
 const FILTER_KEYS = ["change_type", "language", "origin", "entity_type", "decision"] as const;
-
-interface UndoEntry { label: string; marks: DecisionMark[]; expected: DecisionMark[]; snapshot: string }
-
-function recoverMark(item: CompareItem): DecisionMark {
-  return {
-    change_id: item.change_id,
-    decision: item.decision?.decision ?? "pending",
-    edited_value: item.decision?.edited_value?.value ?? null,
-    comment: item.decision?.comment ?? null,
-  };
-}
 
 function isOversizedPage(error: unknown) {
   return error instanceof ApiError && error.status === 413
@@ -99,30 +88,29 @@ export default function ComparePage() {
   const query = base && head && !sameRefs ? { base, head, ...filters, cursor, limit: pageSize } : undefined;
   const compare = useCompare(id, backend, query, viewer);
   const data = compare.data && compare.data.base === base && compare.data.head === head ? compare.data : undefined;
-  const pair: ComparePair | undefined = data && { base: data.base, head: data.head, base_sha: data.base_sha, head_sha: data.head_sha };
-
-  const [busy, setBusy] = useState(false);
-  const [announcement, setAnnouncement] = useState("");
-  const [headMoved, setHeadMoved] = useState(false);
-  const [actionError, setActionError] = useState<string>();
-  const [undoUnavailable, setUndoUnavailable] = useState(false);
-  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+  const [reloading, setReloading] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string>();
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const [reviseError, setReviseError] = useState<string>();
-  const [prResult, setPrResult] = useState<ComparePullRequestResult>();
-  const [prError, setPrError] = useState<string>();
   const [activeIndex, setActiveIndex] = useState(0);
   const [showKeys, setShowKeys] = useState(false);
   const cursorExpired = !!cursor && compare.error instanceof ApiError && compare.error.status === 409;
-  const needsReload = headMoved || cursorExpired;
-  const snapshot = JSON.stringify([id, viewer, base, head, pair?.base_sha, pair?.head_sha]);
-  const currentUndo = undoStack.at(-1)?.snapshot === snapshot ? undoStack.at(-1) : undefined;
-  const actionsBlocked = !canReview || busy || needsReload || compare.isFetching || compare.isError || compare.isPlaceholderData;
   const rowRefs = useRef<Array<HTMLLIElement | null>>([]);
   const listHeading = useRef<HTMLHeadingElement>(null);
   const listSection = useRef<HTMLElement>(null);
+
+  // Decisions, bulk actions, undo, and the pull request run through the shared review session.
+  const review = useReviewSession({
+    projectId: id, backend, viewer, base, head, filters, canReview: !!canReview,
+    source: { data, blocked: reloading || cursorExpired || compare.isFetching || compare.isError || compare.isPlaceholderData },
+    onWrote: afterWrite,
+  });
+  const { headMoved, announcement } = review;
+  const needsReload = headMoved || cursorExpired;
+  const busy = review.busy || reloading;
+  const actionsBlocked = review.blocked || needsReload;
+  const snapshot = JSON.stringify([pairKey, review.pair?.base_sha, review.pair?.head_sha]);
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const groups = useMemo(() => groupByEntity(items), [items]);
@@ -151,27 +139,13 @@ export default function ComparePage() {
   const scope = describeFilters(filters);
   const hasFilters = FILTER_KEYS.some((key) => filters[key].length > 0);
 
-  const pairContext = useMemo(() => ({ pairKey }), [pairKey]);
-  const activePair = useRef<typeof pairContext | null>(pairContext);
-  useLayoutEffect(() => {
-    activePair.current = pairContext;
-    return () => { activePair.current = null; };
-  }, [pairContext]);
-
-  // Review actions and their feedback belong to the current ref pair.
+  // Row selection and inline edits belong to the current ref pair.
   const [statePair, setStatePair] = useState(pairKey);
   if (statePair !== pairKey) {
     setStatePair(pairKey);
-    setAnnouncement("");
-    setUndoUnavailable(false);
-    setUndoStack([]);
     setSelected(new Set());
     setFresh(new Set());
-    setPrResult(undefined);
-    setHeadMoved(false);
     setEditing(undefined);
-    setActionError(undefined);
-    setPrError(undefined);
     setReviseError(undefined);
   }
   useEffect(() => { setActiveIndex(0); }, [filterKey, cursor]);
@@ -202,169 +176,42 @@ export default function ComparePage() {
     updateUrl((next) => FILTER_KEYS.forEach((key) => next.delete(key)));
   }
 
-  const handleError = useCallback((error: unknown, fallback: string) => {
-    if (isHeadMovedError(error)) {
-      setHeadMoved(true);
+  /** A decision can shift a decision-filtered page's offsets, so those restart at page one. */
+  async function afterWrite() {
+    if (filters.decision.length) {
+      if (listSection.current?.contains(document.activeElement)) listHeading.current?.focus();
+      await restartComparison();
     } else {
-      setActionError(getApiErrorMessage(error, fallback));
-    }
-  }, []);
-
-  async function run<T>(action: () => Promise<T>, fallback: string) {
-    if (!pair || actionsBlocked) return undefined;
-    setBusy(true);
-    setActionError(undefined);
-    setUndoUnavailable(false);
-    try {
-      const result = await action();
-      if (activePair.current === pairContext && filters.decision.length) {
-        if (listSection.current?.contains(document.activeElement)) {
-          listHeading.current?.focus();
-        }
-        await restartComparison();
-      } else {
-        await queryClient.invalidateQueries({ queryKey: [...compareKey(id, viewer), "diff"] });
-      }
-      return activePair.current === pairContext ? result : undefined;
-    } catch (error) {
-      if (activePair.current === pairContext) handleError(error, fallback);
-      return undefined;
-    } finally {
-      setBusy(false);
+      await queryClient.invalidateQueries({ queryKey: [...compareKey(id, viewer), "diff"] });
     }
   }
 
   async function decide(item: CompareItem, decision: CompareDecision | null) {
-    const previous = recoverMark(item);
-    const mark = { ...previous, decision: decision ?? "pending", edited_value: decision === "accepted" ? previous.edited_value : null } as const;
-    const result = await run(() => backend.setDecisions(pair!, [mark]), "Could not save the decision.");
-    if (!result) return;
-    const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decision on";
-    const label = `${verb.toLowerCase()} ${changeSummary(item)}`;
-    setUndoStack((entries) => item.decision?.stale ? [] : [...entries.slice(-49), { label, marks: [previous], expected: [mark], snapshot }]);
-    setAnnouncement(`${verb}: ${changeSummary(item)}.`);
+    await review.decide(item, decision);
   }
 
   async function saveEdit(item: CompareItem, value: string | null) {
-    const previous = recoverMark(item);
-    const mark = { ...previous, decision: "accepted", edited_value: value } as const;
-    const result = await run(() => backend.setDecisions(pair!, [mark]), "Could not save the edit.");
-    if (!result) return;
+    const outcome = await review.saveEdit(item, value);
+    if (outcome.status !== "saved") return;
     setEditing(undefined);
-    const label = value === null ? `restored AI value on ${changeSummary(item)}` : `edited ${changeSummary(item)}`;
-    setUndoStack((entries) => item.decision?.stale ? [] : [...entries.slice(-49), { label, marks: [previous], expected: [mark], snapshot }]);
-    setAnnouncement(value === null ? `Restored the AI value: ${changeSummary(item)}.` : `Saved your edit: ${changeSummary(item)}. Accepted your replacement.`);
     rowRefs.current[items.indexOf(item)]?.focus();
   }
 
-  async function bulk(decision: CompareDecision | null) {
-    const result = await run(async () => {
-      let marks: DecisionMark[] = [];
-      if (data!.total <= MAX_DECISION_BATCH) {
-        try {
-          const snapshot = await backend.compare({ ...filters, base: pair!.base, head: pair!.head, limit: data!.total });
-          if (snapshot.base_sha === pair!.base_sha && snapshot.head_sha === pair!.head_sha && !snapshot.next_cursor
-            && !snapshot.items.some((item) => item.decision?.stale)) {
-            marks = snapshot.items.map(recoverMark);
-          }
-        } catch (error) {
-          if (!isOversizedPage(error)) throw error;
-        }
-      }
-      if (activePair.current !== pairContext) return undefined;
-      const response = await backend.setDecisionsByFilter(pair!, decision ?? "pending", filters);
-      return { ...response, marks };
-    }, "Could not apply the bulk decision.");
-    if (!result || !result.updated) return;
-    const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decisions on";
-    const label = `${verb.toLowerCase()} ${countLabel(result.updated, "change")}${scope ? ` (${scope})` : ""}`;
-    const expected: DecisionMark[] = result.marks.map(({ change_id }) => ({ change_id, decision: decision ?? "pending" }));
-    const canUndo = result.marks.length === result.updated;
-    setUndoUnavailable(!canUndo);
-    setUndoStack((entries) => canUndo
-      ? [...entries.slice(-49), { label, marks: result.marks, expected, snapshot }]
-      : []);
-    setAnnouncement(`${verb} ${countLabel(result.updated, "change")}.`);
-  }
-
-  async function undo() {
-    const entry = currentUndo;
-    if (!entry || !pair) return;
-    const result = await run(async () => {
-      const expectedById = new Map(entry.expected.map((mark) => [mark.change_id, mark]));
-      const ids = [...expectedById.keys()].sort();
-      const limit = ids.length === 1 ? 1 : MAX_COMPARE_PAGE_SIZE;
-      const first = BigInt(`0x${ids[0]}`);
-      let cursor = first > 0n ? (first - 1n).toString(16).padStart(32, "0") : undefined;
-      while (expectedById.size) {
-        const stored = await backend.listDecisions({ ...pair, cursor, limit });
-        if (activePair.current !== pairContext) return;
-        if (stored.base_sha !== pair.base_sha || stored.head_sha !== pair.head_sha) return "moved";
-        for (const mark of stored.items) {
-          const expected = expectedById.get(mark.change_id);
-          if (!expected) continue;
-          if (mark.stale || mark.orphaned || mark.decision !== expected.decision
-            || (mark.edited_value?.value ?? null) !== (expected.edited_value ?? null)
-            || mark.comment !== (expected.comment ?? null)) return "changed";
-          expectedById.delete(mark.change_id);
-        }
-        if (expectedById.size && (!stored.next_cursor || stored.next_cursor >= ids[ids.length - 1])) return "changed";
-        cursor = stored.next_cursor ?? undefined;
-      }
-      await backend.setDecisions(pair, entry.marks);
-      return "restored";
-    }, "Could not undo.");
-    if (result === "moved") setHeadMoved(true);
-    if (result === "changed") {
-      setUndoStack([]);
-      setActionError("Decisions changed since this action. Review the latest marks before making another decision.");
-    }
-    if (result === "restored") {
-      setUndoStack((entries) => entries.slice(0, -1));
-      setAnnouncement(`Undid: ${entry.label}.`);
-    }
-  }
+  const undo = () => review.undo();
 
   async function revise(instruction: string) {
     setReviseError(undefined);
-    if (!pair || actionsBlocked || !backend.requestRevision) return false;
-    setBusy(true);
-    try {
-      const result = await backend.requestRevision(pair, [...selected], instruction);
-      if (activePair.current !== pairContext) return false;
-      setFresh(new Set(result.items.map((item) => item.change_id)));
-      setSelected(new Set());
-      setUndoStack([]);
-      await restartComparison();
-      if (activePair.current !== pairContext) return false;
-      setAnnouncement(`AI revised ${countLabel(result.items.length, "change")} in batch ${result.batch_id}. Review the new proposals.`);
-      return true;
-    } catch (error) {
-      if (activePair.current !== pairContext) return false;
-      if (isHeadMovedError(error)) handleError(error, "");
-      else setReviseError(getApiErrorMessage(error, "The AI could not revise these changes."));
+    const result = await review.reviseSelected([...selected], instruction);
+    if (!result) return false;
+    if ("error" in result) {
+      setReviseError(result.error);
       return false;
-    } finally {
-      setBusy(false);
     }
-  }
-
-  async function createPullRequest(title: string) {
-    setPrError(undefined);
-    if (!pair || actionsBlocked) return;
-    setBusy(true);
-    try {
-      const result = await backend.createPullRequest(pair, title);
-      if (activePair.current !== pairContext) return;
-      setPrResult(result);
-      setAnnouncement(`Created pull request #${result.pull_request_number}.`);
-    } catch (error) {
-      if (activePair.current !== pairContext) return;
-      if (isHeadMovedError(error)) handleError(error, "");
-      else setPrError(getApiErrorMessage(error, "Could not create the pull request."));
-    } finally {
-      setBusy(false);
-    }
+    setFresh(new Set(result.items.map((item) => item.change_id)));
+    setSelected(new Set());
+    await restartComparison();
+    review.announce(`AI revised ${countLabel(result.items.length, "change")} in batch ${result.batch_id}. Review the new proposals.`);
+    return true;
   }
 
   async function restartComparison() {
@@ -375,17 +222,17 @@ export default function ComparePage() {
 
   async function reloadAfterMove() {
     if (busy) return;
-    setBusy(true);
-    setUndoStack([]);
+    setReloading(true);
+    review.clearUndo();
     setSelected(new Set());
     setEditing(undefined);
-    setPrError(undefined);
-    setActionError(undefined);
+    review.setPullRequestError(undefined);
+    review.setError(undefined);
     try {
       await restartComparison();
     } finally {
-      setHeadMoved(false);
-      setBusy(false);
+      review.acknowledgeMove();
+      setReloading(false);
     }
   }
 
@@ -413,8 +260,8 @@ export default function ComparePage() {
       if (key === "ArrowUp" || key === "k") { focusRow(index - 1); return true; }
       if (key === "Home") { focusRow(0); return true; }
       if (key === "End") { focusRow(items.length - 1); return true; }
-      if (key === "a") { void decide(item, item.decision?.decision === "accepted" && !item.decision.stale ? null : "accepted"); return true; }
-      if (key === "r") { void decide(item, item.decision?.decision === "rejected" && !item.decision.stale ? null : "rejected"); return true; }
+      if (key === "a") { void decide(item, item.decision?.decision === "accepted" && !needsRenewal(item.decision) ? null : "accepted"); return true; }
+      if (key === "r") { void decide(item, item.decision?.decision === "rejected" && !needsRenewal(item.decision) ? null : "rejected"); return true; }
       if (key === "x" || key === " ") { toggleSelect(item); return true; }
       if (key === "u") { void undo(); return true; }
       return false;
@@ -444,11 +291,27 @@ export default function ComparePage() {
           Back to project
         </Link>
 
-        <div className="space-y-1">
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Compare and review</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Review each change the draft makes to the original. Accepted changes go into a pull request; rejected changes stay out.
-          </p>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Compare and review</h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Review each change the draft makes to the original. Accepted changes go into a pull request; rejected changes stay out.
+            </p>
+          </div>
+          {base && head && (
+            <nav aria-label="Review views" className="flex gap-2">
+              {(["tree", "graph"] as const).map((view) => (
+                <Link
+                  key={view}
+                  href={reviewHref(id, { base, head, filters, view })}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 max-md:h-11 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 dark:focus-visible:ring-primary-400"
+                >
+                  {view === "tree" ? <ListTree aria-hidden="true" className="h-4 w-4" /> : <Network aria-hidden="true" className="h-4 w-4" />}
+                  {view === "tree" ? "Review in Tree" : "Review in Graph"}
+                </Link>
+              ))}
+            </nav>
+          )}
         </div>
 
         <section aria-label="Branches to compare" className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900 sm:p-5">
@@ -490,15 +353,16 @@ export default function ComparePage() {
             </Button>
           </div>
         )}
-        {undoUnavailable && (
+        {review.undoUnavailable && (
           <p role="status" className="text-sm text-slate-700 dark:text-slate-300">Undo is unavailable for this batch.</p>
         )}
-        {actionError && (
+        {review.error && (
           <p role="alert" className="flex items-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
             <AlertTriangle aria-hidden="true" className="h-4 w-4" />
-            {actionError}
+            {review.error}
           </p>
         )}
+        {review.bulkFailure && <BulkFailureNotice failure={review.bulkFailure} disabled={actionsBlocked} onRetry={() => void review.retryBulk()} />}
 
         {!query || viewer === null ? (
           <div className="space-y-2 rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
@@ -537,21 +401,25 @@ export default function ComparePage() {
             {canReview ? <section aria-label="Review actions" className="z-10 space-y-3 rounded-lg sm:sticky sm:top-0 border border-slate-200 bg-white/95 p-3 shadow-xs backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95 sm:p-4">
               <div className="flex flex-wrap items-center gap-3">
                 {counts && <ReviewProgress counts={counts} />}
-                <UndoButton label={currentUndo?.label} disabled={actionsBlocked} onUndo={() => void undo()} />
+                <UndoButton label={review.undoLabel} disabled={actionsBlocked} onUndo={() => void undo()} />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <BulkActions key={JSON.stringify([filterKey, snapshot])} matching={data.total} scope={scope} disabled={actionsBlocked} onBulk={(decision) => void bulk(decision)} />
+                <BulkActions key={JSON.stringify([filterKey, snapshot])} matching={data.total} scope={scope} disabled={actionsBlocked} onBulk={(decision) => void review.bulk(decision, { preconfirmed: true, undoable: true })} />
                 <CreatePullRequest
                   key={pairKey}
                   projectId={id}
                   accepted={counts?.accepted ?? 0}
                   head={data.head}
                   busy={actionsBlocked}
-                  result={prResult}
-                  error={prError}
-                  onCreate={(title) => void createPullRequest(title)}
+                  result={review.pullRequest}
+                  existing={data.summary.pull_request ?? undefined}
+                  error={review.pullRequestError}
+                  onCreate={(title) => void review.createPullRequest(title)}
                 />
               </div>
+              {review.confirmation && (
+                <DecisionConfirmation confirmation={review.confirmation} disabled={actionsBlocked} onConfirm={() => void review.confirm()} onCancel={review.cancel} />
+              )}
             </section> : (
               <p role="status" className="text-sm text-slate-600 dark:text-slate-400">
                 {permission.isLoading ? "Checking review access…" : permission.isError

@@ -38,6 +38,24 @@ describe("OntologyNode", () => {
     vi.clearAllMocks();
   });
 
+  it.each([
+    ["added", "Added", "added in this draft, 2 of 3 changes undecided"],
+    ["removed", "Removed", "removed in this draft, 2 of 3 changes undecided"],
+    ["changed", "Changed", "changed in this draft, 2 of 3 changes undecided"],
+    ["moved", "Moved", "moved in this draft, 2 of 3 changes undecided"],
+  ] as const)("names a class the draft %s in words, on the card and for screen readers", (change, word, spoken) => {
+    render(<OntologyNode {...makeProps({ review: { change, total: 3, undecided: 2 } })} />);
+    const card = screen.getByRole("button", { name: `TestClass, ${spoken}` });
+    expect(card.textContent).toContain(word);
+    expect(card.textContent).toContain("2 to decide");
+    expect(card.dataset.change).toBe(change);
+  });
+
+  it("says when every change on a class is decided", () => {
+    render(<OntologyNode {...makeProps({ review: { change: "changed", total: 1, undecided: 0 } })} />);
+    expect(screen.getByRole("button", { name: "TestClass, changed in this draft, 1 change decided" }).textContent).toContain("all decided");
+  });
+
   it("renders the node label", () => {
     render(<OntologyNode {...makeProps()} />);
     expect(screen.getByText("TestClass")).toBeDefined();

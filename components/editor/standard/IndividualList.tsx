@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from "react";
 import { getLocalName } from "@/lib/utils";
 import { projectOntologyApi, type EntitySearchResult } from "@/lib/api/client";
 import { EntityTree } from "@/components/editor/shared/EntityTree";
+import { ReviewIndividualPane } from "@/components/editor/shared/ReviewTreePane";
 import type { EntityTreeNode } from "@/lib/ontology/types";
 
 interface IndividualListProps {
@@ -14,7 +15,19 @@ interface IndividualListProps {
   onSelect: (iri: string) => void;
 }
 
-export function IndividualList({
+/**
+ * The individuals list. In review mode it shows the individuals the draft
+ * changes, with the full list (marks on) behind the "Show every individual" switch.
+ */
+export function IndividualList(props: IndividualListProps) {
+  return (
+    <ReviewIndividualPane selectedIri={props.selectedIri} onSelect={props.onSelect}>
+      {(select) => <OrdinaryIndividualList {...props} onSelect={select} />}
+    </ReviewIndividualPane>
+  );
+}
+
+function OrdinaryIndividualList({
   projectId,
   accessToken,
   branch,

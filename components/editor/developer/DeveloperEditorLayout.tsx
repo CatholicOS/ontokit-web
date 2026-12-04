@@ -1,5 +1,6 @@
 "use client";
 
+import { useReviewNavigationGuard } from "@/components/review/ReviewModeProvider";
 import type { AcceptedSuggestionProvenance } from "@/lib/ontology/suggestionProvenance";
 
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
@@ -8,6 +9,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { EntitySourcePreview } from "@/components/editor/EntitySourcePreview";
 import { FileCode, TreePine, Code, Share2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ReviewGraphDetail, usePhoneGraphHeight } from "@/components/review/ReviewGraphDetail";
 import { Button } from "@/components/ui/button";
 import { LLMBudgetBanner } from "@/components/editor/LLMBudgetBanner";
 import { LLMRoleBadge } from "@/components/editor/LLMRoleBadge";
@@ -27,6 +29,8 @@ import { IndividualDetailPanel } from "@/components/editor/IndividualDetailPanel
 import { EntityTreeToolbar } from "@/components/editor/shared/EntityTreeToolbar";
 import { ChangedEntitiesProvider } from "@/components/editor/shared/ChangedEntitiesContext";
 import { RecentChangesTree } from "@/components/editor/shared/RecentChangesToggle";
+import { useReviewMode } from "@/components/review/ReviewModeProvider";
+import { useReviewDetailRef } from "@/lib/hooks/useReviewTree";
 import { TrustExplainer, mintingLockReason, type TrustGate } from "@/components/editor/TrustExplainer";
 import { DraggableTreeWrapper } from "@/components/editor/shared/DraggableTreeWrapper";
 import { useInvalidateChangedEntitiesAfterSave } from "@/lib/hooks/useChangedEntities";
@@ -78,6 +82,9 @@ const OntologyGraph = dynamic(
 type DeveloperView = "tree" | "source" | "graph";
 
 export interface DeveloperEditorLayoutProps {
+  /** Review mode owns Tree versus Graph; when set, the review bar and URL control the view. */
+  reviewView?: "tree" | "graph";
+  onReviewViewChange?: (view: "tree" | "graph") => void;
   projectId: string;
   accessToken?: string;
   activeBranch?: string;
@@ -343,7 +350,18 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
     }
   }, [undoAction, toast, handleUndo, clearUndo]);
 
-  const [viewMode, setViewMode] = useState<DeveloperView>("tree");
+  const { reviewView, onReviewViewChange } = props;
+  // A removed class, or the old place of a moved one, reads from the base ref (KTD13).
+  const classDetailBranch = useReviewDetailRef(useReviewMode(), selectedIri, activeBranch);
+  const guardReviewNavigation = useReviewNavigationGuard();
+  const [ownViewMode, setOwnViewMode] = useState<DeveloperView>("tree");
+  const viewMode: DeveloperView = reviewView ?? ownViewMode;
+  const graphPaneRef = useRef<HTMLDivElement>(null);
+  usePhoneGraphHeight(graphPaneRef, !!reviewView && viewMode === "graph");
+  const setViewMode = useCallback((mode: DeveloperView) => {
+    if (!reviewView) setOwnViewMode(mode);
+    else if (mode !== "source" && mode !== reviewView) guardReviewNavigation(() => onReviewViewChange?.(mode));
+  }, [reviewView, onReviewViewChange, guardReviewNavigation]);
   const [detailTab, setDetailTab] = useState("detail");
   const toolbarRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -399,7 +417,9 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
         if (!onSourceDraftChange && viewMode === "source" && sourceEditorRef.current) {
           setSourceContent(sourceEditorRef.current.getValue());
         }
-        setViewMode("tree");
+        // Review keeps the view the reviewer chose while Previous and Next move.
+        if (!reviewView) setViewMode("tree");
+        else setDetailTab("detail");
       }
       if (type === "property") {
         setActiveTab("properties");
@@ -423,7 +443,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
         entityNavigationRef.current = null;
       }
     };
-  }, [entityNavigationRef, navToNode, setScrollIri, viewMode, sourceEditorRef, setSourceContent, onSourceDraftChange]);
+  }, [entityNavigationRef, navToNode, setScrollIri, viewMode, sourceEditorRef, setSourceContent, onSourceDraftChange, reviewView, setViewMode]);
 
   // Mirror the active-tab selection into the shared store so cross-page chrome
   // (e.g. the Viewer/Editor switcher, the side-page Back-to-project link via
@@ -476,8 +496,10 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
   });
 
   const handleSearchSelect = (iri: string) => {
-    baseSearchSelect(iri);
-    closeSearch();
+    guardReviewNavigation(() => {
+      baseSearchSelect(iri);
+      closeSearch();
+    });
   };
 
   // Preload source on hover
@@ -502,7 +524,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
       setSourceContent(sourceEditorRef.current.getValue());
     }
     setViewMode(mode);
-  }, [viewMode, sourceEditorRef, setSourceContent, onSourceDraftChange]);
+  }, [viewMode, sourceEditorRef, setSourceContent, onSourceDraftChange, setViewMode]);
 
   const handleNavigateToSource = useCallback((iri: string) => {
     setViewMode("source");
@@ -510,7 +532,49 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
     if (sourceEditorRef.current && sourceIriIndex.size > 0) {
       sourceEditorRef.current.scrollToIri(iri);
     }
-  }, [sourceIriIndex, sourceEditorRef, setPendingScrollIri]);
+  }, [sourceIriIndex, sourceEditorRef, setPendingScrollIri, setViewMode]);
+
+  const classDetail = (
+    <ClassDetailPanel
+      // Remount on selection change so internal edit-state and
+      // refs reset cleanly between selections.
+      key={selectedIri ?? "no-class"}
+      projectId={projectId}
+      classIri={selectedIri}
+      accessToken={accessToken}
+      branch={classDetailBranch}
+      onNavigateToClass={(iri) => navigateToNode(iri)}
+      onNavigateToSource={handleNavigateToSource}
+      onCopyIri={onCopyIri}
+      selectedNodeFallback={selectedNodeFallback}
+      canEdit={canEdit || isSuggestionMode}
+      onUpdateClass={onUpdateClass}
+      refreshKey={detailRefreshKey}
+      showSignInToEdit={showSignInToEdit}
+      onSignInToEdit={onSignInToEdit}
+      canPropose={canPropose}
+      onProposeEdit={onProposeEdit}
+      isProposeEditStarting={isProposeEditStarting}
+      isAnonymousProposalMode={isAnonymousProposalMode}
+      canUseLLM={llmGate.canUseLLM}
+      llmSuggestionLockedReason={llmSuggestionLockedReason}
+      byoKey={byoEntry?.key}
+      onAddSuggestedChild={onAddSuggestedChild}
+      classAcceptanceLockedReason={classAcceptanceLockedReason}
+      autoSuggestAnnotationsOnMount={isAutoSuggesting}
+      autoSuggestOnMount={suggestionIntent}
+      onAutoSuggestConsumed={consumeSuggestionIntent}
+      headerActions={selectedIri ? (
+        <BranchNavigator
+          nodes={nodes}
+          selectedIri={selectedIri}
+          onNavigate={(iri) => selectNode(iri)}
+          autoSuggestOnNavigate={true}
+          scheduleAutoSuggest={handleAutoSuggest}
+        />
+      ) : undefined}
+    />
+  );
 
   const layout = (
     <div className="flex h-full min-w-0 flex-col max-md:h-auto">
@@ -590,25 +654,42 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
       {/* Content Area */}
       <div ref={contentRef} className="relative flex min-w-0 flex-1 overflow-hidden max-md:flex-col max-md:overflow-visible">
         {viewMode === "graph" ? (
-          <div className="min-w-0 flex-1 bg-white max-md:h-[70dvh] max-md:flex-none dark:bg-slate-800">
-            <OntologyGraph
-              focusIri={selectedIri}
-              projectId={projectId}
-              accessToken={accessToken}
-              branch={activeBranch}
-              labelHints={treeLabelHints}
-              onNavigateToClass={(iri) => {
-                handleViewModeChange("tree");
-                navigateToNode(iri);
-              }}
-            />
+          // In review the graph and the class it selects share the area, as in the Standard layout.
+          <div className={cn("flex min-w-0 flex-1 bg-white dark:bg-slate-800", reviewView && "max-md:pb-14 md:max-lg:flex-col")}>
+            <div
+              ref={graphPaneRef}
+              data-testid="graph-pane"
+              className={cn("min-w-0 flex-1 max-md:flex-none", reviewView
+                // A phone gives the canvas everything above the docked sheet's one-line peek.
+                ? "max-md:h-[var(--review-graph-h,60dvh)] max-md:w-full md:max-lg:h-3/5 md:max-lg:flex-none"
+                : "max-md:h-[70dvh] max-md:w-full")}
+            >
+              <OntologyGraph
+                focusIri={selectedIri}
+                projectId={projectId}
+                accessToken={accessToken}
+                branch={activeBranch}
+                labelHints={treeLabelHints}
+                // Clicking a node refocuses the graph; the view switch leaves it.
+                onNavigateToClass={navigateToNode}
+              />
+            </div>
+            {reviewView && (
+              <ReviewGraphDetail
+                docked
+                iri={selectedIri}
+                label={selectedIri ? (selectedNodeFallback?.iri === selectedIri ? selectedNodeFallback.label : treeLabelHints.get(selectedIri)) ?? getLocalName(selectedIri) : undefined}
+              >
+                {classDetail}
+              </ReviewGraphDetail>
+            )}
           </div>
         ) : viewMode === "tree" ? (
           <>
             {/* Left Panel - Entity Tree/List with tabs */}
             <div className="flex shrink-0 flex-col bg-white max-md:w-full! dark:bg-slate-800" style={{ width: treePanelWidth }}>
               {/* Entity Type Tabs */}
-              <EntityTabBar activeTab={activeTab} onTabChange={setActiveTab} />
+              <EntityTabBar activeTab={activeTab} onTabChange={(tab) => guardReviewNavigation(() => setActiveTab(tab))} />
 
               {/* Toolbar: add + expand/collapse + search */}
               <EntityTreeToolbar
@@ -680,7 +761,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
                             <ClassTree
                               nodes={nodes}
                               selectedIri={selectedIri}
-                              onSelect={selectNode}
+                              onSelect={(iri) => guardReviewNavigation(() => selectNode(iri))}
                               onSuggest={suggestFromTree}
                               suggestLockedReason={llmSuggestionLockedReason || classAcceptanceLockedReason}
                               onExpand={expandNode}
@@ -716,7 +797,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
                       accessToken={accessToken}
                       branch={activeBranch}
                       selectedIri={selectedPropertyIri}
-                      onSelect={setSelectedPropertyIri}
+                      onSelect={(iri) => guardReviewNavigation(() => setSelectedPropertyIri(iri))}
                       onNodesLoaded={setPropertyNodes}
                     />
                   )}
@@ -727,7 +808,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
                       accessToken={accessToken}
                       branch={activeBranch}
                       selectedIri={selectedIndividualIri}
-                      onSelect={setSelectedIndividualIri}
+                      onSelect={(iri) => guardReviewNavigation(() => setSelectedIndividualIri(iri))}
                     />
                   )}
                 </div>
@@ -744,7 +825,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
             />
 
             {/* Center Panel - Entity Details */}
-            <Tabs.Root value={detailTab} onValueChange={setDetailTab} className="flex min-w-0 flex-1 flex-col bg-white dark:bg-slate-800">
+            <Tabs.Root value={detailTab} onValueChange={(tab) => guardReviewNavigation(() => setDetailTab(tab))} className="flex min-w-0 flex-1 flex-col bg-white dark:bg-slate-800">
               <Tabs.List aria-label="Entity detail view" className="flex shrink-0 border-b border-slate-200 dark:border-slate-700">
                 {[{ value: "detail", label: "Detail" }, { value: "source", label: "Entity source" }].map(tab => (
                   <Tabs.Trigger key={tab.value} value={tab.value} className="border-b-2 border-transparent px-4 py-2 text-sm font-medium text-slate-500 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary-600 data-[state=active]:border-primary-600 data-[state=active]:text-primary-600 dark:text-slate-400 dark:data-[state=active]:border-primary-400 dark:data-[state=active]:text-primary-400">{tab.label}</Tabs.Trigger>
@@ -752,45 +833,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
               </Tabs.List>
               <Tabs.Content value="detail" forceMount hidden={detailTab !== "detail"} inert={detailTab !== "detail"} className="min-h-0 flex-1 overflow-auto">
               {activeTab === "classes" ? (
-                <ClassDetailPanel
-                  // Remount on selection change so internal edit-state and
-                  // refs reset cleanly between selections.
-                  key={selectedIri ?? "no-class"}
-                  projectId={projectId}
-                  classIri={selectedIri}
-                  accessToken={accessToken}
-                  branch={activeBranch}
-                  onNavigateToClass={(iri) => navigateToNode(iri)}
-                  onNavigateToSource={handleNavigateToSource}
-                  onCopyIri={onCopyIri}
-                  selectedNodeFallback={selectedNodeFallback}
-                  canEdit={canEdit || isSuggestionMode}
-                  onUpdateClass={onUpdateClass}
-                  refreshKey={detailRefreshKey}
-                  showSignInToEdit={showSignInToEdit}
-                  onSignInToEdit={onSignInToEdit}
-                  canPropose={canPropose}
-                  onProposeEdit={onProposeEdit}
-                  isProposeEditStarting={isProposeEditStarting}
-                  isAnonymousProposalMode={isAnonymousProposalMode}
-                  canUseLLM={llmGate.canUseLLM}
-                  llmSuggestionLockedReason={llmSuggestionLockedReason}
-                  byoKey={byoEntry?.key}
-                  onAddSuggestedChild={onAddSuggestedChild}
-                  classAcceptanceLockedReason={classAcceptanceLockedReason}
-                  autoSuggestAnnotationsOnMount={isAutoSuggesting}
-                  autoSuggestOnMount={suggestionIntent}
-                  onAutoSuggestConsumed={consumeSuggestionIntent}
-                  headerActions={selectedIri ? (
-                    <BranchNavigator
-                      nodes={nodes}
-                      selectedIri={selectedIri}
-                      onNavigate={(iri) => selectNode(iri)}
-                      autoSuggestOnNavigate={true}
-                      scheduleAutoSuggest={handleAutoSuggest}
-                    />
-                  ) : undefined}
-                />
+                classDetail
               ) : activeTab === "properties" ? (
                 <PropertyDetailPanel
                   key={selectedPropertyIri ?? "no-property"}
@@ -840,7 +883,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
                 <EntitySourcePreview
                   key={sourceScopeKey}
                   iri={activeTab === "classes" ? selectedIri : activeTab === "properties" ? selectedPropertyIri : selectedIndividualIri}
-                  sourceContent={sourceMatchesScope ? sourceContent : ""}
+                  sourceContent={sourceMatchesScope ? (sourceDraft?.content ?? sourceContent) : ""}
                   filePath={sourceFilePath}
                   isReady={isSourceReady}
                   isLoading={isLoadingSource || isPreloading}

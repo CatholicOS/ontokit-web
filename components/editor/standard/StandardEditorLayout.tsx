@@ -1,5 +1,6 @@
 "use client";
 
+import { useReviewNavigationGuard } from "@/components/review/ReviewModeProvider";
 import type { AcceptedSuggestionProvenance } from "@/lib/ontology/suggestionProvenance";
 
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
@@ -23,6 +24,9 @@ import { ResizablePanelDivider } from "@/components/editor/ResizablePanelDivider
 import { EntityTreeToolbar } from "@/components/editor/shared/EntityTreeToolbar";
 import { ChangedEntitiesProvider } from "@/components/editor/shared/ChangedEntitiesContext";
 import { RecentChangesTree } from "@/components/editor/shared/RecentChangesToggle";
+import { useReviewMode } from "@/components/review/ReviewModeProvider";
+import { ReviewGraphDetail, usePhoneGraphHeight } from "@/components/review/ReviewGraphDetail";
+import { useReviewDetailRef } from "@/lib/hooks/useReviewTree";
 import { TrustExplainer, mintingLockReason, type TrustGate } from "@/components/editor/TrustExplainer";
 import { useInvalidateChangedEntitiesAfterSave } from "@/lib/hooks/useChangedEntities";
 import { useTreeSearch } from "@/lib/hooks/useTreeSearch";
@@ -71,6 +75,9 @@ import { extractTreeLabelMap } from "@/lib/graph/buildGraphData";
 import { useAnnounce } from "@/components/ui/ScreenReaderAnnouncer";
 
 export interface StandardEditorLayoutProps {
+  /** Review mode owns Tree versus Graph; when set, the review bar and URL control the graph pane. */
+  reviewView?: "tree" | "graph";
+  onReviewViewChange?: (view: "tree" | "graph") => void;
   projectId: string;
   accessToken?: string;
   activeBranch?: string;
@@ -310,7 +317,18 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
   const [treePanelWidth, setTreePanelWidth] = useState(320);
 
   // Graph view state
-  const [showGraph, setShowGraph] = useState(false);
+  const { reviewView, onReviewViewChange } = props;
+  // A removed class, or the old place of a moved one, reads from the base ref (KTD13).
+  const classDetailBranch = useReviewDetailRef(useReviewMode(), selectedIri, activeBranch);
+  const guardReviewNavigation = useReviewNavigationGuard();
+  const [ownShowGraph, setOwnShowGraph] = useState(false);
+  const showGraph = reviewView ? reviewView === "graph" : ownShowGraph;
+  const graphPaneRef = useRef<HTMLDivElement>(null);
+  usePhoneGraphHeight(graphPaneRef, !!reviewView && showGraph);
+  const setShowGraph = useCallback((show: boolean) => {
+    if (!reviewView) setOwnShowGraph(show);
+    else if (show !== (reviewView === "graph")) guardReviewNavigation(() => onReviewViewChange?.(show ? "graph" : "tree"));
+  }, [reviewView, onReviewViewChange, guardReviewNavigation]);
 
   // Entity tab state
   const [activeTab, setActiveTab] = useState<EntityTab>("classes");
@@ -327,7 +345,9 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     const handler = (iri: string, type?: string) => {
       // Always exit graph view first — otherwise the user clicks a lint issue
       // and stays staring at the graph instead of the entity they navigated to.
-      setShowGraph(false);
+      // Review keeps the view the reviewer chose while Previous and Next move.
+      if (!reviewView) setShowGraph(false);
+      else setMobileDismissedKey(null);
       if (type === "property") {
         setActiveTab("properties");
         setSelectedPropertyIri(iri);
@@ -348,7 +368,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
         entityNavigationRef.current = null;
       }
     };
-  }, [entityNavigationRef, navToNode]);
+  }, [entityNavigationRef, navToNode, reviewView, setShowGraph]);
 
   // Mirror the active-tab selection into the shared store so cross-page chrome
   // (e.g. the Viewer/Editor switcher, the side-page Back-to-project link via
@@ -451,7 +471,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
       const tree = pane.querySelector<HTMLElement>('[role="tree"][tabindex], [role="tree"]');
       (tree && tree.tabIndex >= 0 ? tree : pane).focus({ preventScroll: true });
     });
-  }, [mobileKey]);
+  }, [mobileKey, setShowGraph]);
   // On a phone the details sit on their own history entry (see
   // pushMobileDetailEntry), so the device's Back returns to the tree. The
   // on-screen Back control goes through history too, keeping the two in step.
@@ -534,29 +554,29 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     // detail pane's Back control so keyboard/screen-reader users follow.
     requestAnimationFrame(() => mobileBackRef.current?.focus({ preventScroll: true }));
   }, []);
-  const selectClassFromTree = useCallback((iri: string) => {
+  const selectClassFromTree = useCallback((iri: string) => guardReviewNavigation(() => {
     openMobileDetail();
     selectNode(iri);
-  }, [openMobileDetail, selectNode]);
+  }), [guardReviewNavigation, openMobileDetail, selectNode]);
   const suggestFromTree = useCallback<OnClassSuggest>((iri, kind) => {
     setSuggestionIntent({ iri, kind, projectId, branch: activeBranch });
     setShowGraph(false);
     selectClassFromTree(iri);
-  }, [activeBranch, projectId, selectClassFromTree]);
-  const selectPropertyFromTree = useCallback((iri: string) => {
+  }, [activeBranch, projectId, selectClassFromTree, setShowGraph]);
+  const selectPropertyFromTree = useCallback((iri: string) => guardReviewNavigation(() => {
     openMobileDetail();
     setSelectedPropertyIri(iri);
-  }, [openMobileDetail]);
-  const selectIndividualFromTree = useCallback((iri: string) => {
+  }), [guardReviewNavigation, openMobileDetail]);
+  const selectIndividualFromTree = useCallback((iri: string) => guardReviewNavigation(() => {
     openMobileDetail();
     setSelectedIndividualIri(iri);
-  }, [openMobileDetail]);
+  }), [guardReviewNavigation, openMobileDetail]);
 
   // A tab switch on a phone lands on that tab's list even when the tab kept a
   // selection from earlier: the visitor switched tabs to browse, and picking
   // an entity there opens its details. Programmatic navigation (lint issues,
   // entity links) goes through `setActiveTab` directly and still opens them.
-  const handleTabChange = useCallback((tab: EntityTab) => {
+  const handleTabChange = useCallback((tab: EntityTab) => guardReviewNavigation(() => {
     const tabSelection =
       tab === "classes" ? selectedIri
         : tab === "properties" ? selectedPropertyIri
@@ -564,12 +584,14 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     setActiveTab(tab);
     setMobileDismissedKey(mobileSelectionKey(tab, tabSelection));
     if (isSinglePaneViewport()) setShowGraph(false);
-  }, [selectedIri, selectedPropertyIri, selectedIndividualIri]);
+  }), [guardReviewNavigation, selectedIri, selectedPropertyIri, selectedIndividualIri, setShowGraph]);
 
   const handleSearchSelect = (iri: string) => {
-    openMobileDetail();
-    baseSearchSelect(iri);
-    closeSearch();
+    guardReviewNavigation(() => {
+      openMobileDetail();
+      baseSearchSelect(iri);
+      closeSearch();
+    });
   };
 
   const layout = (
@@ -762,19 +784,23 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             ref={mobileBackRef}
             type="button"
             data-testid="mobile-back-to-tree"
-            onClick={showMobileTree}
+            onClick={() => guardReviewNavigation(showMobileTree)}
             className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-primary-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 dark:text-primary-400 dark:hover:bg-slate-700"
           >
             <ArrowLeft aria-hidden="true" className="h-4 w-4" />
             {MOBILE_BACK_LABEL[activeTab] ?? "Back"}
           </button>
         </div>
-        <div className="max-md:min-h-0 max-md:flex-1 md:h-full">
-        {showGraph ? (
+        {/* In review the graph and the class it selects share the pane, so a clicked class shows its changes. */}
+        <div className={cn("max-md:min-h-0 max-md:flex-1 md:h-full", showGraph && reviewView && "max-md:pb-14 md:flex md:flex-col lg:flex-row")}>
+        {showGraph && (
           // Phones drop the fixed-height chain, but React Flow needs a definite
           // height: fill the viewport below the sticky header (4rem) and the
-          // sticky Back bar (~3.25rem).
-          <div data-testid="graph-pane" className="flex h-full flex-col max-md:h-[calc(100dvh-7.25rem)] max-md:min-h-80">
+          // sticky Back bar (~3.25rem). In review a phone gives the canvas what
+          // the screen has left above the docked sheet's one-line peek.
+          <div ref={graphPaneRef} data-testid="graph-pane" className={cn("flex h-full flex-col max-md:min-h-80", reviewView ? "min-w-0 max-md:h-[var(--review-graph-h,60dvh)] md:max-lg:h-3/5 lg:flex-1" : "max-md:h-[calc(100dvh-7.25rem)]")}>
+            {/* In review the bar's Tree, Graph, and List switch owns the view. */}
+            {!reviewView && (
             <div className="flex items-center gap-2 border-b border-slate-200 px-3 py-1.5 dark:border-slate-700">
               <button
                 onClick={() => setShowGraph(false)}
@@ -785,6 +811,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
                 Back to Details
               </button>
             </div>
+            )}
             <div className="min-h-0 flex-1">
               <OntologyGraph
                 focusIri={selectedIri}
@@ -792,14 +819,19 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
                 accessToken={accessToken}
                 branch={activeBranch}
                 labelHints={treeLabelHints}
-                onNavigateToClass={(iri) => {
-                  setShowGraph(false);
-                  navigateToNode(iri);
-                }}
+                // Clicking a node refocuses the graph; "Back to Details" leaves it.
+                onNavigateToClass={navigateToNode}
               />
             </div>
           </div>
-        ) : activeTab === "classes" ? (
+        )}
+        {(!showGraph || reviewView) && (
+        <ReviewGraphDetail
+          docked={showGraph}
+          iri={activeTab === "classes" ? selectedIri : null}
+          label={selectedIri ? (selectedNodeFallback?.iri === selectedIri ? selectedNodeFallback.label : treeLabelHints.get(selectedIri)) ?? getLocalName(selectedIri) : undefined}
+        >
+        {activeTab === "classes" ? (
           <ClassDetailPanel
             // Remount on selection change so internal edit-state and refs reset
             // cleanly — prevents the previous class's edit fields from bleeding
@@ -808,7 +840,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             projectId={projectId}
             classIri={selectedIri}
             accessToken={accessToken}
-            branch={activeBranch}
+            branch={classDetailBranch}
             onNavigateToClass={(iri) => navigateToNode(iri)}
             onCopyIri={onCopyIri}
             selectedNodeFallback={selectedNodeFallback}
@@ -897,6 +929,8 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             accessToken={accessToken}
             labelHints={treeLabelHintsRecord}
           />
+        )}
+        </ReviewGraphDetail>
         )}
         </div>
       </div>

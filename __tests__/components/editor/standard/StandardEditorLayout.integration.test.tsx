@@ -62,7 +62,7 @@ describe("standard layout integrated entity navigation", () => {
     expect(requests).toEqual([{ class_iri: child, branch: "work", suggestion_type: "siblings", batch_size: 5 }]);
   });
 
-  it("returns from graph navigation to the selected class panel", async () => {
+  it("refocuses the graph on a clicked class, and Back to Details returns to the class panel", async () => {
     const p = layoutProps({ selectedIri: layoutNs + "Root" });
     const normal = layoutFetch();
     vi.mocked(fetch).mockImplementation(async input => {
@@ -75,6 +75,8 @@ describe("standard layout integrated entity navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show relationship graph" }));
     fireEvent.click(screen.getByRole("button", { name: "Graph target" }));
     expect(p.navigateToNode).toHaveBeenCalledExactlyOnceWith(layoutNs + "Target");
+    expect(screen.getByRole("button", { name: "Graph target" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Back to details" }));
     expect(screen.queryByRole("button", { name: "Graph target" })).toBeNull();
     expect(await screen.findByRole("heading", { name: "Root class" })).toBeDefined();
   });

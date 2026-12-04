@@ -1,4 +1,4 @@
-import type { CompareChangeType, CompareEntityType, CompareItem, CompareOrigin, CompareValue } from "@/lib/api/compare";
+import type { CompareChangeType, CompareEntityType, CompareItem, CompareOrigin, CompareTreeKind, CompareValue } from "@/lib/api/compare";
 import { changeId } from "./changeId";
 
 /**
@@ -41,7 +41,56 @@ const E = {
   hasParty: entity("hasParty", "has party", "property"),
   securityDeposit: entity("SecurityDeposit", "Security deposit"),
   sampleLease: entity("SampleLease2026", "Sample lease 2026", "individual"),
+  latePaymentFee: entity("LatePaymentFee", "Late payment fee"),
 };
+
+/**
+ * One entity's place in the fixture hierarchy. `base` and `head` list its
+ * parents on each side; `null` means the entity does not exist on that side.
+ */
+export interface FixtureNode {
+  iri: string;
+  label: string;
+  kind: CompareTreeKind | "individual";
+  base: string[] | null;
+  head: string[] | null;
+}
+
+/**
+ * The demo ontology's hierarchy on both sides of the comparison. It holds one
+ * move (Security deposit, from Payment to Contract), one removal (Late payment
+ * fee), one added class (Rent escalation clause), and one class with two
+ * parents (Lease, under Contract and Property interest).
+ */
+export function buildDemoHierarchy(): FixtureNode[] {
+  const iri = (local: string) => `${NS}${local}`;
+  const both = (target: { iri: string; label: string }, parents: string[]): FixtureNode =>
+    ({ iri: target.iri, label: target.label, kind: "class", base: parents, head: parents });
+  const group = (local: string, label: string, parents: string[] = [iri("LegalConcept")]) =>
+    both({ iri: iri(local), label }, parents);
+  return [
+    group("LegalConcept", "Legal concept", []),
+    group("Agreement", "Agreement"),
+    group("PropertyInterest", "Property interest"),
+    group("Payment", "Payment"),
+    group("Party", "Party"),
+    group("DisputeResolution", "Dispute resolution"),
+    group("LegalSource", "Legal source"),
+    both(E.contract, [iri("Agreement")]),
+    both(E.lease, [E.contract.iri, iri("PropertyInterest")]),
+    both(E.tenant, [iri("Party")]),
+    both(E.landlord, [iri("Party")]),
+    both(E.arbitration, [iri("DisputeResolution")]),
+    both(E.mediation, [iri("DisputeResolution")]),
+    both(E.courtDecision, [iri("LegalSource")]),
+    both(E.statute, [iri("LegalSource")]),
+    { iri: E.rentEscalation.iri, label: E.rentEscalation.label, kind: "class", base: null, head: [E.lease.iri] },
+    { iri: E.securityDeposit.iri, label: E.securityDeposit.label, kind: "class", base: [iri("Payment")], head: [E.contract.iri] },
+    { iri: E.latePaymentFee.iri, label: E.latePaymentFee.label, kind: "class", base: [iri("Payment")], head: null },
+    { iri: E.hasParty.iri, label: E.hasParty.label, kind: "property", base: [], head: [] },
+    { iri: E.sampleLease.iri, label: E.sampleLease.label, kind: "individual", base: [], head: [] },
+  ];
+}
 
 interface Spec {
   entity: Entity;
@@ -55,7 +104,7 @@ interface Spec {
 
 function item(spec: Spec, batch: string | null = COMPARE_DEMO_BATCH, id?: string): CompareItem {
   const origin = spec.origin ?? "ai";
-  const property = spec.property ?? (spec.change_type === "entity_added" ? "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" : "");
+  const property = spec.property ?? (/^entity_/.test(spec.change_type) ? "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" : "");
   const language = spec.language ?? null;
   const before = spec.before ?? null;
   const after = spec.after ?? null;
@@ -104,7 +153,8 @@ export function buildDemoItems(): CompareItem[] {
   specs.push(
     { entity: E.rentEscalation, change_type: "entity_added", after: "http://www.w3.org/2002/07/owl#Class" },
     { entity: E.rentEscalation, change_type: "label_added", property: PROPERTY.label, language: "en", after: "Rent escalation clause" },
-    { entity: E.rentEscalation, change_type: "label_added", property: PROPERTY.label, language: "es", after: "Cláusula de actualización de renta" },
+    // German, not Spanish: accepting this label pulls in the added class, and the List view's Spanish walkthrough stays closure-free.
+    { entity: E.rentEscalation, change_type: "label_added", property: PROPERTY.label, language: "de", after: "Mietanpassungsklausel" },
     { entity: E.rentEscalation, change_type: "parent_added", property: PROPERTY.subClassOf, after: E.lease.iri },
     { entity: E.rentEscalation, change_type: "definition_added", property: PROPERTY.definition, language: "en", after: LONG_DEFINITION },
     { entity: E.lease, change_type: "definition_added", property: PROPERTY.definition, language: "en", after: "A contract that grants a tenant the right to occupy property owned by a landlord for a term, in exchange for rent." },
@@ -119,6 +169,8 @@ export function buildDemoItems(): CompareItem[] {
     { entity: E.hasParty, change_type: "label_changed", property: PROPERTY.label, language: "en", before: "party", after: "has party", origin: "human" },
     { entity: E.hasParty, change_type: "label_added", property: PROPERTY.label, language: "es", after: "tiene parte" },
     { entity: E.sampleLease, change_type: "edge_removed", property: PROPERTY.seeAlso, before: `${NS}DraftTemplate`, origin: "human" },
+    { entity: E.sampleLease, change_type: "label_added", property: PROPERTY.label, language: "es", after: "Arriendo modelo 2026" },
+    { entity: E.latePaymentFee, change_type: "entity_removed", before: "http://www.w3.org/2002/07/owl#Class" },
     { entity: E.statute, change_type: "definition_changed", property: PROPERTY.definition, language: "en", before: "A law.", after: "A written law enacted by a legislature." },
   );
   const rows = specs.map((spec) => item(spec));

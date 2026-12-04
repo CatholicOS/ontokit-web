@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ComparePage from "@/app/projects/[id]/compare/page";
 import type { CompareBackend } from "@/lib/api/compare";
-import { createFixtureBackend } from "@/lib/compare/fixtureBackend";
+import { createFixtureBackend, type FixtureBackend } from "@/lib/compare/fixtureBackend";
 import { COMPARE_DEMO_BASE, COMPARE_DEMO_HEAD, buildDemoItems, buildLargeItems } from "@/lib/compare/fixtures";
 
 const navigation = vi.hoisted(() => ({
@@ -95,8 +95,11 @@ function stubApi() {
         limit: Number(url.searchParams.get("limit")) || undefined, cursor: url.searchParams.get("cursor") ?? undefined,
       }));
     }
-    if (path === "/compare/decisions" && init?.method === "PUT") return toResponse(() => backend.setDecisions(pair, decisions));
-    if (path === "/compare/decisions/bulk" && init?.method === "POST") return toResponse(() => backend.setDecisionsByFilter(pair, decision, filters));
+    if (path === "/compare/decisions/preview" && init?.method === "POST") {
+      return toResponse(() => backend.previewDecisions(pair, { decision, filters, change_ids: pair.change_ids, overwrite: pair.overwrite }));
+    }
+    if (path === "/compare/decisions" && init?.method === "PUT") return toResponse(() => backend.setDecisions(pair, decisions, pair));
+    if (path === "/compare/decisions/bulk" && init?.method === "POST") return toResponse(() => backend.setDecisionsByFilter(pair, decision, filters, pair));
     if (path === "/compare/apply" && init?.method === "POST") {
       if (applyGate) await applyGate;
       return failApply ? json({ detail: failApply }, 409) : toResponse(() => backend.createPullRequest(pair, title));
@@ -540,28 +543,50 @@ describe("Compare page", () => {
     await screen.findByText("1–100 of 200 matching changes");
   });
 
-  it("surfaces the API refusal to apply stale accepted marks and lets the reviewer reaffirm them", async () => {
+  it("keeps an acceptance out of the pull request after its added class changes, until the reviewer renews it", async () => {
     const user = userEvent.setup();
-    const first = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD });
+    const first = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD, limit: 500 });
+    const added = first.items.filter((item) => item.entity.label === "Rent escalation clause");
     const contract = first.items.find((item) => item.entity.label === "Contract" && item.language === "es")!;
-    const lease = first.items.find((item) => item.entity.label === "Lease" && item.language === "es")!;
-    await backend.setDecisions(first, [{ change_id: contract.change_id, decision: "accepted" }]);
-    await backend.requestRevision!(first, [lease.change_id], "Elsewhere");
+    const parent = added.find((item) => item.change_type === "parent_added")!;
+    // Accepting the parent link accepts the added class it depends on.
+    await backend.setDecisions(first, [{ change_id: contract.change_id, decision: "accepted" }, { change_id: parent.change_id, decision: "accepted" }]);
+    // Another editor rewords the added class on the head, so the parent link's acceptance no longer describes it.
+    (backend as FixtureBackend).editHead(added.find((item) => item.change_type === "label_added" && item.language === "en")!.change_id, "Rent review clause");
     renderPage();
     await loaded();
-    await user.click(screen.getByRole("button", { name: /Create pull request from accepted/ }));
-    await user.click(screen.getByRole("button", { name: "Create with 1 change" }));
-    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("Review those changes again"));
-    expect(screen.queryByRole("link", { name: /Open pull request/ })).toBeNull();
-    const paths = vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url)).pathname);
-    expect(paths).toContain("/api/v1/projects/project-1/compare/apply");
-    expect(paths).not.toContain("/api/v1/projects/project-1/compare/decisions");
-    const row = screen.getByRole("listitem", { name: /Label added, Spanish, rdfs:label on Contract/ });
+    const row = screen.getByRole("listitem", { name: /Parent added, rdfs:subClassOf on Rent escalation clause/ });
     expect(within(row).getByText("Needs review")).toBeTruthy();
+    // The API leaves a stale acceptance out of the accepted count, so the button already says 2.
+    await user.click(screen.getByRole("button", { name: /Create pull request from accepted \(2\)/ }));
+    await user.click(screen.getByRole("button", { name: "Create with 2 changes" }));
+    expect(await screen.findByRole("link", { name: "Open pull request #41" })).toBeTruthy();
+    expect(screen.getByText(/holds 2 accepted changes/)).toBeTruthy();
+    expect(screen.getByText("1 acceptance stayed out and needs renewal.")).toBeTruthy();
+    const paths = vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url)).pathname);
+    expect(paths).not.toContain("/api/v1/projects/project-1/compare/decisions");
     await user.click(within(row).getByRole("button", { name: /^Accept:/ }));
     await waitFor(() => expect(within(row).queryByText("Needs review")).toBeNull());
-    await user.click(screen.getByRole("button", { name: "Create with 1 change" }));
-    expect(await screen.findByRole("link", { name: "Open pull request #41" })).toBeTruthy();
+    expect((await backend.createPullRequest(await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD }))).applied).toBe(3);
+  });
+
+  it("clears decisions with a counted overwrite taken from the preview", async () => {
+    const user = userEvent.setup();
+    navigation.search += "&language=es&change_type=label_added";
+    const first = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD, language: ["es"], limit: 3 });
+    await backend.setDecisions(first, first.items.map(({ change_id }, index) => ({ change_id, decision: index ? "accepted" : "rejected" })));
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "Clear decisions" }));
+    await user.click(screen.getByRole("button", { name: "Clear decisions on 11 changes" }));
+    await waitFor(() => expect(count()).toContain("0 accepted"));
+    expect(count()).toContain("0 rejected");
+    const calls = vi.mocked(fetch).mock.calls.map(([url, init]) => [new URL(String(url)).pathname.split("/compare/")[1], init?.body ? JSON.parse(String(init.body)) : undefined]);
+    const preview = calls.findIndex(([path]) => path === "decisions/preview");
+    const write = calls.findIndex(([path]) => path === "decisions/bulk");
+    expect(preview).toBeGreaterThan(-1);
+    expect(write).toBeGreaterThan(preview);
+    expect(calls[write][1]).toMatchObject({ decision: "pending", overwrite: true, expected_count: 3, filters: { language: ["es"], decision: ["accepted", "rejected"] } });
   });
 
   it("does not show an earlier pair's pull request when apply finishes after navigating to another draft", async () => {

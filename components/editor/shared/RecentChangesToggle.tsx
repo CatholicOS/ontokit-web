@@ -4,6 +4,7 @@ import { useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useReviewMode } from "@/components/review/ReviewModeProvider";
 import { useChangedEntities } from "@/lib/hooks/useChangedEntities";
 import { ChangedEntitiesProvider } from "./ChangedEntitiesContext";
 
@@ -28,7 +29,9 @@ const serverPreference = () => false;
 const subscribeToPreference = () => () => {};
 
 export function RecentChangesTree({ enabled = true, ...props }: RecentChangesTreeProps & { enabled?: boolean }) {
-  return enabled ? <RecentChangesTreeWithMarkers {...props} /> : props.children;
+  // Review marks say what the draft changes; the 7-day marks stand down until Exit (KTD11).
+  const reviewing = useReviewMode() !== null;
+  return enabled && !reviewing ? <RecentChangesTreeWithMarkers {...props} /> : props.children;
 }
 
 function RecentChangesTreeWithMarkers({ projectId, branch, accessToken, visible, children }: RecentChangesTreeProps) {

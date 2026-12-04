@@ -4,6 +4,9 @@ import { clearGraphLookupCache, useGraphData } from '@/lib/hooks/useGraphData';
 
 const iri = (value: string) => `https://example.invalid/${value}`;
 const detail = (name: string, parent_iris: string[] = []) => ({ iri: iri(name), labels: [{ value: name, lang: 'en' }], comments: [], annotations: [], parent_iris, equivalent_iris: null, disjoint_iris: null, deprecated: false });
+const graph = (url: URL) => Response.json({
+  focus_iri: url.searchParams.get('class_iri'), focus_label: '', nodes: [], edges: [],
+});
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); clearGraphLookupCache(); });
 
 describe('graph lifecycle through HTTP, neighbor resolution and graph construction', () => {
@@ -16,6 +19,7 @@ describe('graph lifecycle through HTTP, neighbor resolution and graph constructi
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
       const url = new URL(String(input));
       const path = decodeURIComponent(url.pathname);
+      if (path.endsWith('/classes/graph')) return graph(url);
       if (path.includes('/classes/')) {
         const name = path.split('/').at(-1)!;
         if ((phase === 'focus' && name === 'Old') || (phase === 'neighbor' && name === 'Parent') || (deepNeighbor && name === 'Grandparent')) { paused = true; return pending; }
@@ -38,21 +42,47 @@ describe('graph lifecycle through HTTP, neighbor resolution and graph constructi
     expect(result.current.isLoading).toBe(false);
   });
 
-  it('shows a single unresolved focus when the class API rejects it', async () => {
+  it('reports an error when neither graph endpoint serves the selected class', async () => {
     const fetcher = vi.fn(async () => Response.json({ detail: 'Missing' }, { status: 404 })); vi.stubGlobal('fetch', fetcher);
     const { result } = renderHook(() => useGraphData({ focusIri: iri('Missing'), projectId: 'project' }));
     await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.graphData?.nodes).toEqual([expect.objectContaining({ id: iri('Missing'), label: 'Missing' })]);
-    expect(result.current.resolvedCount).toBe(0); expect(fetcher).toHaveBeenCalledOnce();
+    expect(result.current.graphData).toBeNull();
+    expect(result.current.error).toBe('Could not load the relationship graph.');
+    expect(result.current.resolvedCount).toBe(0);
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
-  it('unmounts while a focus request is pending without starting neighbor requests', async () => {
+  it('builds the graph from class lookups when the API serves no graph route', async () => {
+    const graphRequests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const path = decodeURIComponent(new URL(String(input)).pathname);
+      if (path.endsWith('/classes/graph') || path.includes('/ontology/graph/')) {
+        graphRequests.push(path);
+        return Response.json({ detail: 'Not Found' }, { status: 404 });
+      }
+      if (path.endsWith('/ancestors')) return Response.json({ nodes: [] });
+      if (path.endsWith('/search')) return Response.json({ results: [] });
+      const name = path.split('/').at(-1)!;
+      return Response.json(detail(name, name === 'Focus' ? [iri('Parent')] : []));
+    }));
+    const { result } = renderHook(() => useGraphData({ focusIri: iri('Focus'), projectId: 'project' }));
+    await waitFor(() => expect(result.current.graphData).not.toBeNull());
+    expect(result.current.error).toBeNull();
+    expect(graphRequests).toHaveLength(2);
+    expect(result.current.graphData?.nodes.map(node => node.id).sort()).toEqual([iri('Focus'), iri('Parent')]);
+    expect(result.current.graphData?.edges).toEqual([
+      expect.objectContaining({ source: iri('Focus'), target: iri('Parent'), edgeType: 'subClassOf' }),
+    ]);
+  });
+
+  it('aborts a pending graph request on unmount without starting class lookups', async () => {
     let release!: (response: Response) => void;
     const pending = new Promise<Response>(resolve => { release = resolve; });
-    const fetcher = vi.fn(() => pending); vi.stubGlobal('fetch', fetcher);
+    const fetcher = vi.fn<typeof fetch>(() => pending); vi.stubGlobal('fetch', fetcher);
     const { unmount } = renderHook(() => useGraphData({ focusIri: iri('Old'), projectId: 'project' }));
     await waitFor(() => expect(fetcher).toHaveBeenCalledOnce()); unmount();
-    await act(async () => { release(Response.json(detail('Old', [iri('Parent')]))); });
+    expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await act(async () => { release(graph(new URL(String(fetcher.mock.calls[0][0])))); });
     expect(fetcher).toHaveBeenCalledOnce();
   });
 });
@@ -63,7 +93,9 @@ describe('graph recovery and request capacity', () => {
     let available = false;
     let focusCalls = 0;
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
-      const path = decodeURIComponent(new URL(String(input)).pathname);
+      const url = new URL(String(input));
+      const path = decodeURIComponent(url.pathname);
+      if (path.endsWith('/classes/graph')) return graph(url);
       if (path.endsWith('/ancestors')) return Response.json({ nodes: [] });
       if (path.endsWith('/search')) return Response.json({ results: [] });
       const name = path.split('/').at(-1)!;
@@ -85,7 +117,9 @@ describe('graph recovery and request capacity', () => {
     let detailCalls = 0;
     const parents = Array.from({ length: 150 }, (_, index) => iri(`Parent${index}`));
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
-      const path = decodeURIComponent(new URL(String(input)).pathname);
+      const url = new URL(String(input));
+      const path = decodeURIComponent(url.pathname);
+      if (path.endsWith('/classes/graph')) return graph(url);
       if (path.endsWith('/ancestors')) return Response.json({ nodes: [] });
       const name = path.split('/').at(-1)!;
       detailCalls++;
@@ -102,7 +136,9 @@ describe('graph recovery and request capacity', () => {
     const pending = new Promise<Response>(resolve => { release = resolve; });
     let paused = false;
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
-      const path = decodeURIComponent(new URL(String(input)).pathname);
+      const url = new URL(String(input));
+      const path = decodeURIComponent(url.pathname);
+      if (path.endsWith('/classes/graph')) return graph(url);
       if (path.endsWith('/ancestors')) return Response.json({ nodes: [] });
       const name = path.split('/').at(-1)!;
       if (name === 'Expansion') { paused = true; return pending; }

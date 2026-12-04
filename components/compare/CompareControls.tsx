@@ -15,6 +15,7 @@ import {
   type CompareChangeType,
   type CompareFilters,
   type CompareSummary,
+  type NormalizedCompareFilters,
   type DecisionCounts,
 } from "@/lib/api/compare";
 import {
@@ -22,9 +23,11 @@ import {
   DECISION_FILTER_LABELS,
   ENTITY_TYPE_FILTER_LABELS,
   ORIGIN_FILTER_LABELS,
+  confirmationCopy,
   countLabel,
   languageName,
 } from "@/lib/compare/format";
+import type { BulkFailure, ReviewConfirmation } from "@/lib/hooks/useReviewSession";
 import { cn } from "@/lib/utils";
 
 const selectClass = "h-9 w-full min-w-0 rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100";
@@ -113,7 +116,7 @@ export function CompareDigest({
   summary, filters, onToggle, onClear,
 }: {
   summary: CompareSummary;
-  filters: Required<CompareFilters>;
+  filters: NormalizedCompareFilters;
   onToggle: (key: FilterKey, value: string) => void;
   onClear: () => void;
 }) {
@@ -136,7 +139,7 @@ export function CompareDigest({
           </Button>
         )}
       </div>
-      <p className="text-sm text-slate-600 dark:text-slate-400">Select counts to filter the list. Bulk actions apply to every change that matches.</p>
+      <p className="text-sm text-slate-600 dark:text-slate-400">Select counts to filter the changes. Bulk actions apply to every change that matches.</p>
       <div className="grid gap-4 lg:grid-cols-2">
         <Group title="Change type">
           {changeTypes.map(([type, count]) => (
@@ -205,7 +208,7 @@ export function BulkActions({
     const verb = confirming === "accepted" ? "Accept" : confirming === "rejected" ? "Reject" : "Clear decisions on";
     return (
       <div role="group" aria-label="Confirm bulk decision" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
-        <span>{verb} {what}? This replaces existing marks and edits. {matching > MAX_DECISION_BATCH && "This batch is too large to undo in one request."}</span>
+        <span>{verb} {what}? {confirming === null ? "This clears every matching decision and edit." : "Earlier decisions and edits stay as they are."} {matching > MAX_DECISION_BATCH && "This batch is too large to undo in one request."}</span>
         <Button type="button" size="sm" autoFocus disabled={disabled || matching === 0} onClick={() => { onBulk(confirming); setConfirming(undefined); }}>
           {verb} {countLabel(matching, "change")}
         </Button>
@@ -227,6 +230,39 @@ export function BulkActions({
         Clear decisions
       </Button>
     </div>
+  );
+}
+
+/** Inline confirmation for a write that reaches past what the reviewer clicked: linked changes, overwrites, or moved refs. */
+export function DecisionConfirmation({
+  confirmation, disabled, onConfirm, onCancel,
+}: {
+  confirmation: ReviewConfirmation;
+  disabled: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const copy = confirmationCopy(confirmation);
+  return (
+    <div role="alertdialog" aria-label={copy.title} className="space-y-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
+      <p className="font-semibold">{copy.title}</p>
+      <ul className="list-disc space-y-0.5 pl-5">
+        {copy.lines.map((line) => <li key={line}>{line}</li>)}
+      </ul>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" autoFocus disabled={disabled || copy.total === 0} onClick={onConfirm} className="max-md:h-10">{copy.confirmLabel}</Button>
+        <Button type="button" size="sm" variant="outline" onClick={onCancel} className="max-md:h-10">Cancel</Button>
+      </div>
+    </div>
+  );
+}
+
+export function BulkFailureNotice({ failure, disabled, onRetry }: { failure: BulkFailure; disabled: boolean; onRetry: () => void }) {
+  return (
+    <p role="alert" className="flex flex-wrap items-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
+      <span>{failure.message} {countLabel(failure.decided, "change")} decided; {countLabel(failure.remaining, "change")} left.</span>
+      <Button type="button" size="sm" variant="outline" disabled={disabled} onClick={onRetry}>Retry</Button>
+    </p>
   );
 }
 
@@ -296,10 +332,17 @@ export function RevisePanel({
   );
 }
 
+/** Acceptances apply kept out because they no longer describe the current change. */
+function heldBack({ left_out }: ComparePullRequestResult) {
+  return (left_out?.stale ?? 0) + (left_out?.superseded ?? 0) + (left_out?.dependency_left_out ?? 0);
+}
+
 export function CreatePullRequest({
-  projectId, accepted, head, busy, result, error, onCreate,
+  projectId, accepted, head, busy, result, existing, error, onCreate,
 }: {
   projectId: string;
+  /** The open review pull request for this pair, when the API reports one. */
+  existing?: { number: number };
   accepted: number;
   head: string;
   busy: boolean;
@@ -314,7 +357,8 @@ export function CreatePullRequest({
     return (
       <p role="status" className="flex flex-wrap items-center gap-2 text-sm text-emerald-900 dark:text-emerald-200">
         <GitPullRequest aria-hidden="true" className="h-4 w-4" />
-        Pull request #{result.pull_request_number} holds {countLabel(result.applied, "accepted change")}.
+        {result.already_existed ? "Updated pull request" : "Pull request"} #{result.pull_request_number} holds {countLabel(result.applied, "accepted change")}.
+        {heldBack(result) > 0 && <span>{countLabel(heldBack(result), "acceptance")} stayed out and {heldBack(result) === 1 ? "needs" : "need"} renewal.</span>}
         <Link
           href={`/projects/${encodeURIComponent(projectId)}/pull-requests/${result.pull_request_number}`}
           className="font-medium underline underline-offset-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500"
@@ -326,10 +370,20 @@ export function CreatePullRequest({
   }
   if (!open) {
     return (
-      <Button type="button" size="sm" disabled={accepted === 0 || busy} onClick={() => setOpen(true)} className="gap-1 max-md:h-10">
-        <GitPullRequest aria-hidden="true" className="h-4 w-4" />
-        Create pull request from accepted ({accepted.toLocaleString("en-US")})
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {existing && (
+          <Link
+            href={`/projects/${encodeURIComponent(projectId)}/pull-requests/${existing.number}`}
+            className="text-sm font-medium text-slate-800 underline underline-offset-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:text-slate-200"
+          >
+            Pull request #{existing.number} is open
+          </Link>
+        )}
+        <Button type="button" size="sm" disabled={accepted === 0 || busy} onClick={() => setOpen(true)} className="gap-1 max-md:h-10">
+          <GitPullRequest aria-hidden="true" className="h-4 w-4" />
+          {existing ? `Update pull request #${existing.number}` : "Create pull request"} from accepted ({accepted.toLocaleString("en-US")})
+        </Button>
+      </div>
     );
   }
   return (
@@ -349,7 +403,7 @@ export function CreatePullRequest({
         />
       </div>
       <Button type="submit" size="sm" disabled={busy || !title.trim()} className="h-9">
-        {busy ? "Creating…" : `Create with ${countLabel(accepted, "change")}`}
+        {busy ? (existing ? "Updating…" : "Creating…") : `${existing ? "Update" : "Create"} with ${countLabel(accepted, "change")}`}
       </Button>
       <Button type="button" size="sm" variant="outline" onClick={() => setOpen(false)} className="h-9">Cancel</Button>
       {error && <p role="alert" className="w-full text-sm font-medium text-red-700 dark:text-red-400">{error}</p>}

@@ -1296,7 +1296,7 @@ describe("DeveloperEditorLayout", () => {
 
 
 
-  it("navigates from graph view back to tree via OntologyGraph callback", () => {
+  it("refocuses the graph on a clicked class and stays in graph view", () => {
     const navigateToNode = vi.fn().mockResolvedValue(undefined);
 
     render(
@@ -1314,10 +1314,10 @@ describe("DeveloperEditorLayout", () => {
     // Click the navigate button exposed by dynamic component mock
     fireEvent.click(screen.getByTestId("dynamic-navigate"));
 
-    // Should have switched back to tree and navigated
     expect(navigateToNode).toHaveBeenCalledWith("http://example.org/DynTarget");
-    // Should be back in tree view
-    expect(screen.getByTestId("entity-tab-bar")).not.toBeNull();
+    // Still in graph view: the same control is there to click again.
+    expect(screen.getByTestId("dynamic-navigate")).not.toBeNull();
+    expect(screen.queryByTestId("entity-tab-bar")).toBeNull();
   });
 
   it("navigates from source editor back to tree via onNavigateToClass", async () => {
