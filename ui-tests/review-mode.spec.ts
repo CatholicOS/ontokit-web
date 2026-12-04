@@ -39,6 +39,9 @@ const reads: Record<string, unknown> = {
   [`${prefix}/analytics/changed-entities`]: { truncated: false, items: [] },
 };
 
+/** Which ref each class detail read asked for, per page. */
+const detailReadsFor = new WeakMap<Page, Array<{ iri: string; branch: string | null }>>();
+
 /** Review runs on the in-memory backend; the editor's own reads get synthetic answers. */
 async function stubEditor(page: Page, baseURL: string | undefined) {
   const compareCalls: string[] = [];
@@ -65,7 +68,8 @@ async function stubEditor(page: Page, baseURL: string | undefined) {
     }
     return route.fulfill({ status: 404, json: { detail: "No synthetic response for this endpoint." } });
   });
-  return Object.assign(compareCalls, { detailReads });
+  detailReadsFor.set(page, detailReads);
+  return compareCalls;
 }
 
 async function screenshot(page: Page, name: string) {
@@ -129,7 +133,8 @@ test("reviews a draft from the editor: bar, keys, views, filters, and Exit", asy
 
 test("reviews in the tree: pruned branches, marks, ghosts, a branch decision, and every class", async ({ page, baseURL }, testInfo) => {
   const phone = testInfo.project.name === "phone";
-  const calls = await stubEditor(page, baseURL);
+  await stubEditor(page, baseURL);
+  const detailReads = detailReadsFor.get(page)!;
   const scheme = process.env.REVIEW_COLOR_SCHEME === "dark" ? "dark" : "light";
   await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
   const shot = (name: string) => screenshot(page, `tree-${name}-${testInfo.project.name}-${scheme}`);
@@ -180,7 +185,7 @@ test("reviews in the tree: pruned branches, marks, ghosts, a branch decision, an
 
   // A ghost reads from the base ref; the draft no longer has the class.
   await row(/^Late payment fee, removed/).click();
-  await expect.poll(() => calls.detailReads.find(({ iri }) => iri.endsWith("LatePaymentFee"))?.branch).toBe("main");
+  await expect.poll(() => detailReads.find(({ iri }) => iri.endsWith("LatePaymentFee"))?.branch).toBe("main");
   await expect(page.getByRole("button", { name: "Propose Edit" })).toHaveCount(0);
   await shot("ghost-selected");
   if (phone) await page.getByRole("button", { name: "Classes", exact: true }).click();
