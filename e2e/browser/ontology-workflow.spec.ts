@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { test, expect, branchButton, selectBranch, showSource, findSourceText, replaceSourceLabel } from "../fixtures/editor";
 import { ontologyNamespace, projectsPath, readSource, tinyOntologyPath } from "../fixtures/projects";
 import { waitForIndex } from "../fixtures/polling";
+import { selectedEntityShareButton } from "../fixtures/share";
 
 test("fresh UI sign-in imports, edits, reviews and merges a label that survives target reload", async ({journey, run}) => {
   test.setTimeout(240_000);
@@ -33,7 +34,7 @@ test("fresh UI sign-in imports, edits, reviews and merges a label that survives 
   await expect(person).toHaveAttribute("data-iri", `${ontologyNamespace}Person`);
   // In-page selection updates the tree/store and Share control; URL selection
   // parameters are restoration inputs, not a promise to rewrite on every click.
-  await expect(page.getByRole("button", {name: "Copy link to Test Person", exact: true})).toBeVisible();
+  await expect(selectedEntityShareButton(page, "Test Person")).toBeVisible();
 
   await branchButton(page, "main").click();
   await page.getByRole("button", {name: "Create new branch", exact: true}).click();
@@ -105,7 +106,7 @@ test("fresh UI sign-in imports, edits, reviews and merges a label that survives 
   await persistedPerson.click();
   await expect(persistedPerson).toHaveAttribute("aria-selected", "true");
   await expect(persistedPerson).toHaveAttribute("data-iri", `${ontologyNamespace}Person`);
-  await expect(page.getByRole("button", {name: `Copy link to ${label}`, exact: true})).toBeVisible();
+  await expect(selectedEntityShareButton(page, label)).toBeVisible();
   await showSource(page);
   await findSourceText(page, `"${label}"@en`);
   await expect(page.locator(".monaco-editor .view-lines")).toContainText(`"${label}"@en`);
