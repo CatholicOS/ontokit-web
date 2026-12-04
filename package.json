@@ -19,7 +19,7 @@
     "test:e2e:evidence": "node scripts/e2e/evidence.test.mjs",
     "test:e2e": "node scripts/e2e/run.mjs",
     "test:e2e:identity": "node scripts/e2e/identity.test.mjs",
-    "test:e2e:profiles": "node --test scripts/e2e/auth-clock.test.mjs scripts/e2e/auth-lifecycle.test.mjs scripts/e2e/auth-modes.test.mjs scripts/e2e/seed-fixtures.test.mjs",
+    "test:e2e:profiles": "node --import ./scripts/e2e/run-fixture-loader.mjs --test scripts/e2e/auth-clock.test.mjs scripts/e2e/auth-lifecycle.test.mjs scripts/e2e/auth-modes.test.mjs scripts/e2e/seed-fixtures.test.mjs",
     "test:e2e:auth-lifecycle": "node scripts/e2e/run.mjs --profile lifecycle",
     "test:e2e:optional-configured": "node scripts/e2e/run.mjs --profile optional-configured",
     "test:e2e:optional-anonymous": "node scripts/e2e/run.mjs --profile optional-anonymous",
