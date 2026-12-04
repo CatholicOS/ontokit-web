@@ -34,13 +34,29 @@ describe("inline change row", () => {
     expect(document.activeElement).toBe(row);
   });
 
+  it("leaves focus where a pointer put it on a row that mounted after an earlier Next", () => {
+    const [first, second] = buildDemoItems();
+    review.current = first;
+    review.focusRequest = 5;
+    const view = render(<ReviewChangeRow item={second} />, { wrapper: TooltipProvider });
+    const row = screen.getByRole("group");
+    const accept = within(row).getByRole("button", { name: /^Accept/ });
+    accept.focus();
+    review.current = second;
+    view.rerender(<ReviewChangeRow item={second} />);
+    expect(document.activeElement).toBe(accept);
+    view.unmount();
+    review.focusRequest = 0;
+  });
+
   it("offers only decision actions on a literal removal, even with AI origin", () => {
     const proposal = buildDemoItems()[0];
     const item: CompareItem = { ...proposal, change_type: "label_removed", before: proposal.after, after: null };
     render(<ReviewChangeRow item={item} />, { wrapper: TooltipProvider });
     const row = screen.getByRole("group", { name: /Label removed, Spanish/ });
     expect(within(row).getByText("Contrato")).toBeTruthy();
-    expect(within(row).getByText("None")).toBeTruthy();
+    expect(within(row).getByText("Removed")).toBeTruthy();
+    expect(within(row).getByText("After: None")).toBeTruthy();
     expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Accept", "Reject"]);
     fireEvent.click(within(row).getByRole("button", { name: /^Reject/ }));
     expect(review.session.decide).toHaveBeenCalledWith(item, "rejected");

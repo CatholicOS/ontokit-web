@@ -93,8 +93,8 @@ describe("inline class review", () => {
   it("edits a translation in place and records acceptance without saving source", async () => {
     open();
     const label = await row(/Label added, Spanish/);
-    expect(within(label).getByText("Before")).toBeTruthy();
-    expect(within(label).getByText("After")).toBeTruthy();
+    expect(within(label).getByText("Added")).toBeTruthy();
+    expect(within(label).getByText("Before: None")).toBeTruthy();
     expect(within(label).getByText("Arrendamiento")).toBeTruthy();
     expect(screen.getAllByText("Arrendamiento")).toHaveLength(1);
     expect(screen.getAllByText("Unchanged English label").length).toBeGreaterThan(0);

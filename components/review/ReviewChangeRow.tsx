@@ -1,24 +1,67 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Check, CornerDownRight, Minus, PenLine, Pencil, Plus, Sparkles, X } from "lucide-react";
+import { LanguageFlag } from "@/components/editor/LanguageFlag";
 import { CompareValueText, ORIGIN_DESCRIPTIONS } from "@/components/compare/CompareChangeRow";
 import { OriginBadge } from "@/components/changes/OriginBadge";
 import { Button } from "@/components/ui/button";
 import { MAX_EDITED_VALUE_LENGTH, needsRenewal, type CompareDecision, type CompareItem, type CompareValue } from "@/lib/api/compare";
-import { CHANGE_TYPE_LABELS, changeControlLabel, isEditable, languageName, shortIri } from "@/lib/compare/format";
+import { changeControlLabel, changeTarget, isEditable, languageName, shortIri } from "@/lib/compare/format";
 import { cn } from "@/lib/utils";
 import { useReviewMode } from "./ReviewModeProvider";
 
-function ValueColumn({ label, terms, tone }: { label: string; terms: CompareValue[]; tone: "before" | "after" }) {
+type Tone = "added" | "removed" | "changed" | "moved";
+
+/** Each kind of change reads by glyph and word, not by colour alone. */
+const TONES: Record<Tone, { word: string; icon: typeof Plus; row: string; chip: string }> = {
+  added: {
+    word: "Added", icon: Plus,
+    row: "border-l-emerald-600 bg-emerald-50/70 dark:border-l-emerald-400 dark:bg-emerald-950/30",
+    chip: "text-emerald-800 dark:text-emerald-300",
+  },
+  removed: {
+    word: "Removed", icon: Minus,
+    row: "border-l-rose-600 bg-rose-50/70 dark:border-l-rose-400 dark:bg-rose-950/30",
+    chip: "text-rose-800 dark:text-rose-300",
+  },
+  changed: {
+    word: "Changed", icon: PenLine,
+    row: "border-l-amber-600 bg-amber-50/70 dark:border-l-amber-400 dark:bg-amber-950/25",
+    chip: "text-amber-900 dark:text-amber-300",
+  },
+  moved: {
+    word: "Moved", icon: CornerDownRight,
+    row: "border-l-amber-600 bg-amber-50/70 dark:border-l-amber-400 dark:bg-amber-950/25",
+    chip: "text-amber-900 dark:text-amber-300",
+  },
+};
+
+const ENTITY_NOUNS: Record<string, string> = { class: "class", individual: "individual" };
+
+/** One side of a change, laid out like the section's own value rows: flag, then text. */
+function ValueLine({ caption, hidden, terms, tone }: { caption: string; hidden?: boolean; terms: CompareValue[]; tone: "before" | "after" }) {
+  if (!terms.length) return null;
   return (
-    <div className="min-w-0 space-y-0.5">
-      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">{label}</p>
-      {terms.length ? terms.map((term, index) => (
-        <p key={index}><CompareValueText label={label} term={term} tone={tone} /></p>
-      )) : <span className="text-slate-500 dark:text-slate-400">None</span>}
+    <div className="flex min-w-0 items-start gap-2">
+      {!hidden && <span className="min-w-12 shrink-0 pt-0.5 text-xs text-slate-600 dark:text-slate-400" aria-hidden="true">{caption}</span>}
+      <div className="min-w-0 space-y-0.5">
+        {terms.map((term, index) => (
+          <p key={index} className="flex min-w-0 items-start gap-2 text-sm">
+            {term.kind === "literal" && term.language && <LanguageFlag lang={term.language} />}
+            {term.kind === "iri" ? (
+              <span className={cn("wrap-anywhere", tone === "before" ? "text-slate-600 line-through decoration-red-400/70 dark:text-slate-400" : "text-slate-900 dark:text-slate-100")} title={term.value}>
+                <span className="sr-only">{caption}: </span><bdi dir="ltr">{shortIri(term.value)}</bdi>
+              </span>
+            ) : <CompareValueText label={caption} term={term} tone={tone} />}
+          </p>
+        ))}
+      </div>
     </div>
   );
 }
+
+const ACTION = "h-7 gap-1 px-2 text-xs max-md:min-h-11 max-md:px-2.5 max-md:text-sm";
 
 export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: CompareItem[] }) {
   const review = useReviewMode();
@@ -28,7 +71,6 @@ export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: Comp
 
   const id = useId();
   const row = useRef<HTMLDivElement>(null);
-  const lastFocus = useRef(0);
   const ownsPendingEdit = useRef(false);
   const setPendingEdit = review?.setPendingEdit;
   const [draft, setDraft] = useState<string>();
@@ -36,6 +78,9 @@ export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: Comp
   const currentId = review?.current?.change_id ?? review?.state.change;
   const focusRequest = review?.focusRequest ?? 0;
   const active = currentId === item.change_id || (move?.some((parent) => parent.change_id === currentId) ?? false);
+  // Only Previous and Next move focus here. A row the reviewer reaches by pointer or Tab already
+  // has focus where they put it; pulling it to the row mid-click scrolls the control away.
+  const lastFocus = useRef(active ? 0 : focusRequest);
   useEffect(() => {
     if (active && lastFocus.current < focusRequest && row.current) {
       row.current.focus();
@@ -57,7 +102,14 @@ export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: Comp
   const rejected = mark?.decision === "rejected" && !stale;
   const language = item.language ?? (item.after ?? item.before)?.language;
   const literal = (item.after ?? item.before)?.kind === "literal";
-  const typeLabel = move ? "Parent move" : CHANGE_TYPE_LABELS[item.change_type];
+  const target = changeTarget(item);
+  const tone: Tone = move ? "moved" : item.change_type.endsWith("_added") ? "added" : item.change_type.endsWith("_removed") ? "removed" : "changed";
+  const { word, icon: ToneIcon, row: toneRow, chip } = TONES[tone];
+  const noun = ENTITY_NOUNS[item.entity.type ?? ""] ?? (item.entity.type?.includes("property") ? "property" : "entity");
+  // A relationship row names its predicate; a label, definition, or parent row sits under a heading that already does.
+  // A sentence gets the full line; its marks and controls sit under it.
+  const wide = [item.before, item.after, mark?.edited_value].some((term) => term?.kind === "literal" && term.value.length > 48);
+  const showProperty = !!item.property && (target === "edge" || target === "axiom");
   const actionLabel = move ? `Parent move on ${item.entity.label || shortIri(item.entity.iri)}` : changeControlLabel(item);
   const origins = [...new Set((move ?? [item]).map(({ origin }) => origin))];
   const members = move ?? [item];
@@ -67,6 +119,8 @@ export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: Comp
   const superseded = earlierDecision === "accepted" ? "Earlier acceptance superseded"
     : earlierDecision === "rejected" ? "Earlier rejection superseded" : "Superseded";
   const editing = draft !== undefined && active;
+  // An untouched edit does not come back when the reviewer returns to this change.
+  if (draft !== undefined && !active && draft === initial) setDraft(undefined);
   const disabled = session.blocked;
   const proposed = edited ?? item.after;
   const beforeTerms = members.flatMap(({ before }) => before ? [before] : []);
@@ -144,38 +198,78 @@ export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: Comp
         if (!review.hasPendingEdit && !active) review.selectChange(item);
       }}
       onBlur={(event) => {
-        if (editing && !ownsPendingEdit.current && !event.currentTarget.contains(event.relatedTarget)) setDraft(undefined);
+        // An untouched edit closes when the reviewer moves to another change. Focus the page itself
+        // moves (the phone layout focuses its Back control) must not close a form just opened.
+        const next = event.relatedTarget instanceof HTMLElement ? event.relatedTarget.closest("[data-change-id]") : null;
+        if (editing && !ownsPendingEdit.current && next && next !== event.currentTarget) setDraft(undefined);
       }}
       className={cn(
-        "space-y-2 border-t border-slate-200 py-2.5 outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-slate-700",
-        active && "border-l-2 border-l-primary-500 pl-2",
+        "my-1 rounded-r-sm border-l-2 py-1.5 pr-1.5 pl-2 outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500",
+        toneRow,
+        active && "ring-1 ring-primary-500 dark:ring-primary-400",
       )}
     >
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs">
-        <span className="font-medium text-slate-700 dark:text-slate-200">{typeLabel}</span>
-        {item.property && <span className="font-mono break-all text-slate-500 dark:text-slate-400" title={item.property}>{shortIri(item.property)}</span>}
-        {language ? <span>{languageName(language)} ({language})</span> : literal && <span>No language</span>}
-        {origins.map((origin) => <OriginBadge key={origin} origin={origin} description={ORIGIN_DESCRIPTIONS[origin]} />)}
-        <span className={cn("rounded-sm px-1.5 py-0.5 font-medium",
-          accepted ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200"
-            : "bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200",
-        )}>{decision}</span>
-        {mark && <span className={cn("rounded-sm px-1.5 py-0.5 font-medium",
-          stale ? "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
-            : "bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200",
-        )}>{mark.state === "current" ? "Current" : mark.state === "stale" ? "Stale" : "Superseded"}</span>}
-        {item.supersedes && <span className="rounded-sm bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">{superseded}</span>}
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-1.5">
+        <div className={cn("min-w-0 flex-1 space-y-0.5", wide ? "basis-full" : "basis-56")}>
+          {target === "entity" ? (
+            <p className="text-sm text-slate-900 dark:text-slate-100">
+              {tone === "added" ? `New ${noun} in this draft` : `This draft removes the ${noun}`}
+            </p>
+          ) : (
+            <>
+              {showProperty && <p className="font-mono text-xs break-all text-slate-600 dark:text-slate-400" title={item.property}>{shortIri(item.property)}</p>}
+              <ValueLine caption="Before" hidden={tone === "removed"} terms={beforeTerms} tone="before" />
+              <ValueLine caption="After" hidden={tone === "added"} terms={afterTerms} tone="after" />
+              {proposed === edited && edited && item.after && <ValueLine caption="Original proposal" terms={[item.after]} tone="before" />}
+              {tone === "removed" && <span className="sr-only">After: None</span>}
+              {tone === "added" && <span className="sr-only">Before: None</span>}
+            </>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className={cn("inline-flex items-center gap-1 font-medium", chip)}>
+            <ToneIcon className="h-3.5 w-3.5" aria-hidden="true" />{word}
+          </span>
+          {language ? <span className="text-slate-600 dark:text-slate-400">{languageName(language)} ({language})</span>
+            : literal && <span className="text-slate-600 dark:text-slate-400">No language</span>}
+          {origins.map((origin) => <OriginBadge key={origin} origin={origin} description={ORIGIN_DESCRIPTIONS[origin]} />)}
+          {mark && <span className={cn("rounded-sm px-1.5 py-0.5 font-medium",
+            accepted ? "bg-emerald-700 text-white dark:bg-emerald-500 dark:text-emerald-950"
+              : rejected ? "bg-slate-700 text-white dark:bg-slate-300 dark:text-slate-900"
+              : "bg-white text-slate-700 dark:bg-slate-800 dark:text-slate-200",
+          )}>{decision}</span>}
+          {mark && <span className={cn("font-medium",
+            stale ? "rounded-sm bg-amber-200 px-1.5 py-0.5 text-amber-950 dark:bg-amber-400 dark:text-amber-950" : "text-slate-600 dark:text-slate-400",
+          )}>{mark.state === "current" ? "Current" : mark.state === "stale" ? "Stale" : "Superseded"}</span>}
+          {item.supersedes && <span className="rounded-sm bg-amber-200 px-1.5 py-0.5 font-medium text-amber-950 dark:bg-amber-400 dark:text-amber-950">{superseded}</span>}
+        </div>
+        {review.canReview && !editing && (
+        <div className="flex flex-wrap gap-1.5 max-md:gap-1">
+          <Button type="button" size="sm" variant="outline"
+            className={cn(ACTION, "bg-white dark:bg-slate-900", accepted && "border-emerald-700 bg-emerald-700 text-white hover:bg-emerald-600 dark:border-emerald-500 dark:bg-emerald-500 dark:text-emerald-950 dark:hover:bg-emerald-400")}
+            aria-label={`${acceptLabel} for ${actionLabel}`} aria-pressed={accepted} disabled={disabled} onClick={() => decide(accepted ? null : "accepted")}>
+            <Check className="h-3.5 w-3.5" aria-hidden="true" />{acceptLabel}
+          </Button>
+          <Button type="button" size="sm" variant="outline"
+            className={cn(ACTION, "bg-white dark:bg-slate-900", rejected && "border-slate-700 bg-slate-700 text-white hover:bg-slate-600 dark:border-slate-300 dark:bg-slate-300 dark:text-slate-900 dark:hover:bg-slate-200")}
+            aria-label={`${rejectLabel} for ${actionLabel}`} aria-pressed={rejected} disabled={disabled} onClick={() => decide(rejected ? null : "rejected")}>
+            <X className="h-3.5 w-3.5" aria-hidden="true" />{rejectLabel}
+          </Button>
+          {isEditable(item) && (
+            <Button type="button" size="sm" variant="ghost" className={ACTION}
+              aria-label={`Edit ${actionLabel}`} disabled={disabled} onClick={startEdit}><Pencil className="h-3.5 w-3.5" aria-hidden="true" />Edit</Button>
+          )}
+          {isEditable(item) && item.origin !== "human" && (
+            <Button type="button" size="sm" variant="ghost" className={ACTION}
+              aria-label={`Ask AI to revise ${actionLabel}`} disabled={disabled} onClick={revise}><Sparkles className="h-3.5 w-3.5" aria-hidden="true" /><span className="max-md:hidden">Ask AI to revise</span><span className="md:hidden">Revise</span></Button>
+          )}
+        </div>
+        )}
       </div>
 
-      <div className="grid grid-cols-2 gap-3 text-sm">
-        <ValueColumn label="Before" terms={beforeTerms} tone="before" />
-        <ValueColumn label="After" terms={afterTerms} tone="after" />
-      </div>
-      {proposed === edited && edited && <div className="text-sm"><ValueColumn label="Original proposal" terms={item.after ? [item.after] : []} tone="before" /></div>}
-
-      {review.canReview && (editing ? (
+      {review.canReview && editing && (
         <form
-          className="space-y-2"
+          className="mt-1.5 space-y-2"
           onSubmit={(event) => { event.preventDefault(); if (!disabled) void save(draft); }}
           onKeyDown={(event) => {
             if (event.key === "Escape") { event.stopPropagation(); finishEdit(); }
@@ -203,26 +297,7 @@ export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: Comp
             <Button type="button" size="sm" variant="outline" className="max-md:min-h-11" disabled={session.busy} onClick={finishEdit}>Cancel</Button>
           </div>
         </form>
-      ) : (
-        <div className="flex flex-wrap gap-1.5">
-          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11"
-            aria-label={`${acceptLabel} for ${actionLabel}`} aria-pressed={accepted} disabled={disabled} onClick={() => decide(accepted ? null : "accepted")}>
-            {acceptLabel}
-          </Button>
-          <Button type="button" size="sm" variant="outline" className="max-md:min-h-11"
-            aria-label={`${rejectLabel} for ${actionLabel}`} aria-pressed={rejected} disabled={disabled} onClick={() => decide(rejected ? null : "rejected")}>
-            {rejectLabel}
-          </Button>
-          {isEditable(item) && (
-            <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11"
-              aria-label={`Edit ${actionLabel}`} disabled={disabled} onClick={startEdit}>Edit</Button>
-          )}
-          {isEditable(item) && item.origin !== "human" && (
-            <Button type="button" size="sm" variant="ghost" className="max-md:min-h-11"
-              aria-label={`Ask AI to revise ${actionLabel}`} disabled={disabled} onClick={revise}>Ask AI to revise</Button>
-          )}
-        </div>
-      ))}
+      )}
     </div>
   );
 }

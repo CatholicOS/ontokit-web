@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { createDemoEditor } from "../lib/compare/fixtureEditor";
 
 const HEAD = "ai-draft/enrichment-2026-12-04";
 const prefix = "/api/v1/projects/compare-demo";
@@ -9,6 +10,9 @@ const classes = [
   { iri: `${ns}Lease`, label: "Lease", child_count: 0 },
   { iri: `${ns}Tenant`, label: "Tenant", child_count: 0 },
 ];
+const demo = createDemoEditor();
+const classCount = demo.nodes.filter((node) => node.kind === "class").length;
+const side = (url: string) => new URL(url).searchParams.get("branch") === "main" ? "base" as const : "head" as const;
 const branchList = {
   items: [
     { name: "main", is_current: true, is_default: true, commit_hash: "example-base" },
@@ -22,7 +26,7 @@ const reads: Record<string, unknown> = {
     is_public: true, owner_id: "fixture-owner", user_role: null, member_count: 1, source_file_path: "ontology.ttl",
     created_at: "2026-10-20T12:00:00Z", updated_at: "2026-10-20T12:00:00Z",
   },
-  [`${prefix}/ontology/tree`]: { nodes: classes, total_classes: classes.length },
+  [`${prefix}/ontology/tree`]: { nodes: classes, total_classes: classCount },
   [`${prefix}/branches`]: branchList,
   [`${prefix}/suggestions/capabilities`]: { tier: "anonymous", can_mint_entities: false, accepted_count: 0, promotion_threshold: 3 },
   [`${prefix}/pull-requests`]: { items: [], total: 0 },
@@ -57,14 +61,22 @@ async function stubEditor(page: Page, baseURL: string | undefined) {
     const entity = /\/ontology\/classes\/([^/]+)$/.exec(pathname);
     if (route.request().method() === "GET" && entity) {
       const iri = decodeURIComponent(entity[1]);
-      detailReads.push({ iri, branch: new URL(route.request().url()).searchParams.get("branch") });
-      return route.fulfill({
-        json: {
-          iri, labels: [{ value: iri.slice(ns.length), lang: "en" }], comments: [],
-          parent_iris: [], parent_labels: {}, equivalent_iris: [], disjoint_iris: [],
-          child_count: 0, instance_count: 0, deprecated: false, is_defined: true, annotations: [],
-        },
-      });
+      const branch = new URL(route.request().url()).searchParams.get("branch");
+      detailReads.push({ iri, branch });
+      const detail = demo.classDetail(iri, branch === "main" ? "base" : "head");
+      return detail ? route.fulfill({ json: detail }) : route.fulfill({ status: 404, json: { detail: "Class not found on this branch." } });
+    }
+    const entityRead = /\/entities\/([^/]+)\/(references|similar)$|\/analytics\/entity\/([^/]+)\/history$/.exec(pathname);
+    if (route.request().method() === "GET" && entityRead) {
+      const iri = decodeURIComponent(entityRead[1] ?? entityRead[3]);
+      if (entityRead[2] === "references") return route.fulfill({ json: { target_iri: iri, total: 0, groups: [] } });
+      if (entityRead[2] === "similar") return route.fulfill({ json: [] });
+      return route.fulfill({ json: { entity_iri: iri, events: [], total: 0 } });
+    }
+    const children = /\/ontology\/tree\/([^/]+)\/children$/.exec(pathname);
+    if (route.request().method() === "GET" && children) {
+      const nodes = demo.children(decodeURIComponent(children[1]), side(route.request().url()));
+      return route.fulfill({ json: { nodes: nodes.map((node) => ({ ...node, deprecated: false })), total_classes: classCount } });
     }
     return route.fulfill({ status: 404, json: { detail: "No synthetic response for this endpoint." } });
   });
@@ -206,4 +218,94 @@ test("reviews in the tree: pruned branches, marks, ghosts, a branch decision, an
     await expect(row(/^Contract, changed, AI proposal, 16 changes undecided in this branch$/)).toHaveAttribute("aria-selected", "true");
     await shot("next-opens-path");
   }
+});
+
+test("reviews in the detail pane: changes sit in the entity's own sections", async ({ page, baseURL }, testInfo) => {
+  const phone = testInfo.project.name === "phone";
+  await stubEditor(page, baseURL);
+  const scheme = process.env.REVIEW_COLOR_SCHEME === "dark" ? "dark" : "light";
+  await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+  const shot = (name: string) => screenshot(page, `detail-${name}-${testInfo.project.name}-${scheme}`);
+  await page.goto(reviewUrl());
+  await page.addStyleTag({ content: "nextjs-portal { display: none; }" });
+  const tree = page.getByRole("tree", { name: "Changed classes" });
+  await expect(tree.getByRole("treeitem")).toHaveCount(1);
+  const closed = tree.locator('[role="treeitem"][aria-expanded="false"]');
+  await expect.poll(async () => {
+    if (await closed.count()) await closed.first().getByTestId("toggle-chevron").click();
+    return (await closed.count()) + (await tree.locator(".animate-pulse").count());
+  }, { timeout: 30_000 }).toBe(0);
+  const open = async (name: string) => {
+    if (phone && !(await tree.isVisible())) await page.getByRole("button", { name: "Classes", exact: true }).click();
+    await tree.getByRole("treeitem", { name: new RegExp(`^${name},`) }).first().click();
+    await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  };
+  const change = (name: RegExp) => page.getByRole("group", { name });
+
+  // A changed class keeps its normal sections; each change sits beside the values it joins.
+  await open("Statute");
+  const definition = change(/^Definition changed, English.* on Statute$/);
+  await expect(definition).toContainText("A law.");
+  await expect(definition).toContainText("A written law enacted by a legislature.");
+  await expect(definition).toContainText("Changed");
+  const german = change(/^Label added, German.* on Statute$/);
+  await expect(german).toContainText("Gesetz");
+  await expect(german).toContainText("Added");
+  // The unchanged label and parent stay where the editor always shows them, and nothing is left loading.
+  await expect(page.getByRole("button", { name: /Legal source$/ }).locator("visible=true")).toBeVisible();
+  await expect(page.getByText("No synthetic response")).toHaveCount(0);
+  await expect(page.locator("main .animate-pulse")).toHaveCount(0);
+  for (const name of [/^Accept for/, /^Reject for/, /^Edit /]) await expect(definition.getByRole("button", { name })).toHaveCount(1);
+  await shot("changed-class");
+
+  // A and R act on the change that holds focus; J moves focus to the next one.
+  await definition.focus();
+  await page.keyboard.press("a");
+  await expect(definition).toContainText("Accepted");
+  await expect(definition).toContainText("Current");
+  await page.keyboard.press("j");
+  const focused = page.locator("[data-change-id]:focus");
+  await expect(focused).toHaveCount(1);
+  await expect(focused).not.toHaveAttribute("data-change-id", (await definition.getAttribute("data-change-id"))!);
+  await page.keyboard.press("r");
+  await expect(focused).toContainText("Rejected");
+  await shot("decided");
+
+  // An unsaved edit holds navigation until the reviewer keeps or discards it.
+  await open("Statute");
+  const spanish = change(/^Label added, Spanish.* on Statute$/);
+  await spanish.getByRole("button", { name: /^Edit / }).click();
+  const field = spanish.getByRole("textbox", { name: /Proposed value/ });
+  await field.fill("Ley escrita");
+  await shot("editing");
+  await page.keyboard.press("Escape");
+  await spanish.getByRole("button", { name: /^Edit / }).click();
+  await field.fill("Ley escrita");
+  await page.getByRole("region", { name: "Review" }).getByRole("button", { name: "Next" }).click();
+  const guard = page.getByRole("dialog", { name: "Keep your unsaved edit?" });
+  await expect(guard).toBeVisible();
+  await shot("unsaved-edit");
+  await guard.getByRole("button", { name: "Cancel" }).click();
+  await spanish.getByRole("button", { name: "Save and accept" }).click();
+  await expect(spanish).toContainText("Accepted with edit");
+  await expect(spanish).toContainText("Ley escrita");
+  await expect(spanish).toContainText("Original proposal");
+  await shot("edited");
+
+  // A move is one decision that names both parents.
+  await open("Security deposit");
+  const move = change(/^Parent move on Security deposit$/);
+  await expect(move).toContainText("Payment");
+  await expect(move).toContainText("Contract");
+  await expect(move.getByRole("button")).toHaveCount(2);
+  await shot("moved-class");
+
+  // An added class and a removed class say so under the name.
+  await open("Rent escalation clause");
+  await expect(change(/^Entity added/)).toContainText("New class in this draft");
+  await shot("added-class");
+  await open("Late payment fee");
+  await expect(change(/^Entity removed/)).toContainText("This draft removes the class");
+  await expect(page.getByText("A charge for rent paid after its due date.")).toBeVisible();
+  await shot("removed-class");
 });
