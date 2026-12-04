@@ -75,6 +75,9 @@ CLASSES: dict[str, tuple[list[str], str]] = {
     "TortLaw": (["AreaOfLaw"], "Tort Law"),
     "PropertyLaw": (["AreaOfLaw"], "Property Law"),
     "WritOfAssistance": (["Document"], "Writ of Assistance"),
+    # Appeal moves out of Proceeding, which then holds nothing else the draft changes.
+    "Proceeding": (["LegalConcept"], "Proceeding"),
+    "Appeal": (["Proceeding"], "Appeal"),
 }
 
 BASE_EXTRA = """
@@ -134,6 +137,7 @@ def draft_classes() -> dict[str, tuple[list[str], str]]:
     d = {k: (list(p), label) for k, (p, label) in CLASSES.items()}
     del d["WritOfAssistance"]  # removed class
     d["Brief"] = (["Pleading"], "Brief")  # pure move: Document -> Pleading
+    d["Appeal"] = (["Litigation"], "Appeal")  # pure move out of an otherwise unchanged branch
     d["Statute"] = (["Document"], "Statute or Code")  # label change
     d["Lease"] = (["Contract", "PropertyLaw"], "Lease")  # gains a second parent
     # An added class with children

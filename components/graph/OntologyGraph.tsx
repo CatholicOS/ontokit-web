@@ -535,7 +535,8 @@ function GraphPanel({
           proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
-          <Controls showInteractive={false} showFitView={false}>
+          {/* A fitted lineage is widest at its children, so in review the controls sit clear of that row. */}
+          <Controls showInteractive={false} showFitView={false} position={framesWhole ? "top-left" : "bottom-left"}>
             <button
               onClick={() => centerFocus(200)}
               className="react-flow__controls-button"

@@ -125,7 +125,7 @@ function isOversizedPage(error: unknown) {
 
 /** Sentences for coded review errors whose body carries no message of its own. */
 const CODED_ERRORS: Record<string, string> = {
-  change_superseded: "A newer AI proposal replaced this change. Reload the comparison to see it.",
+  change_superseded: "A newer AI proposal replaced this change. Decide the newer proposal instead.",
   closure_rejected: "These changes need added classes that you rejected. Confirm to accept those classes too.",
   count_mismatch: "The number of decisions this would replace changed. Check the new count and confirm again.",
 };
@@ -135,6 +135,15 @@ function reviewErrorMessage(error: unknown, fallback: string) {
   const detail = error instanceof ApiError ? error.detail as Record<string, unknown> | null : null;
   if (code && CODED_ERRORS[code] && typeof detail?.message !== "string") return CODED_ERRORS[code];
   return getApiErrorMessage(error, fallback);
+}
+
+/** The replacement a `change_superseded` refusal names. */
+export function supersededBy(error: unknown): { changeId: string; by: string } | undefined {
+  if (errorCode(error) !== "change_superseded") return undefined;
+  const { change_id, superseded_by } = (error as ApiError).detail as Record<string, unknown>;
+  return typeof superseded_by === "string" && /^[0-9a-f]{8,64}$/.test(superseded_by)
+    ? { changeId: typeof change_id === "string" ? change_id : "", by: superseded_by }
+    : undefined;
 }
 
 function errorCode(error: unknown) {
@@ -205,7 +214,10 @@ export function useReviewSession({
   const [busy, setBusy] = useState(false);
   const [announcement, setAnnouncement] = useState("");
   const [headMoved, setHeadMoved] = useState(false);
-  const [error, setError] = useState<string>();
+  const [error, setErrorText] = useState<string>();
+  /** The proposal that replaced a change the reviewer tried to decide, so the bar can offer the way to it. */
+  const [superseded, setSuperseded] = useState<{ changeId: string; by: string }>();
+  const setError = useCallback((message: string | undefined) => { setErrorText(message); setSuperseded(undefined); }, []);
   const [undoUnavailable, setUndoUnavailable] = useState(false);
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const [confirmation, setConfirmation] = useState<ReviewConfirmation>();
@@ -285,7 +297,10 @@ export function useReviewSession({
     } catch (failure) {
       if (alive()) {
         if (isHeadMovedError(failure)) adopt(failure, pair);
-        else setError(reviewErrorMessage(failure, fallback));
+        else {
+          setError(reviewErrorMessage(failure, fallback));
+          setSuperseded(supersededBy(failure));
+        }
       }
       return undefined;
     } finally {
@@ -669,6 +684,7 @@ export function useReviewSession({
     announce,
     error,
     setError,
+    superseded,
     headMoved,
     /** Dismiss the "draft changed" banner once the view shows the new commits. */
     acknowledgeMove: useCallback(() => setHeadMoved(false), []),

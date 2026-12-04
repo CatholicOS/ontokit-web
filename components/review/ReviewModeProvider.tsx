@@ -63,6 +63,8 @@ export interface ReviewModeValue {
   setTreeKind: (kind: CompareTreeKind | undefined) => void;
   hasPendingEdit: boolean;
   ontologyPath?: string;
+  /** Open the proposal that replaced the change the last decision was refused on. */
+  openNewer: () => Promise<void>;
   replaceChange: (previousId: string, item: CompareItem) => void;
   syncCurrent: (item: CompareItem) => void;
   /** Editors, admins, and owners decide; everyone else reads. */
@@ -240,6 +242,31 @@ export function ReviewModeProvider({
     announce(`${changeSummary(found.change)}.`);
   }, [session, state.change, state.filters.decision.length, patchUrl, onNavigate, announce]);
 
+  /** Jump to the proposal that replaced a superseded change. It sits on the same entity. */
+  const openNewer = useCallback(async () => {
+    const target = session.superseded;
+    if (!target || !state.base || !state.head) return;
+    const pair = { base: state.base, head: state.head };
+    const entity = current?.change_id === target.changeId ? [current.entity.iri] : undefined;
+    try {
+      await session.reload();
+      let found = entity && (await backend.compare({ ...pair, entity, limit: 500 })).items.find(({ change_id }) => change_id === target.by);
+      found ||= (await backend.compare({ ...pair, limit: 500 })).items.find(({ change_id }) => change_id === target.by);
+      if (!found) {
+        session.setError("The newer proposal is no longer in this draft. Reload the review.");
+        return;
+      }
+      session.setError(undefined);
+      setCurrent(found);
+      setFocusRequest((count) => count + 1);
+      patchUrl({ change: found.change_id });
+      onNavigate(found.entity.iri, navigationType(found.entity.type));
+      announce(`Newer proposal: ${changeSummary(found)}.`);
+    } catch {
+      session.setError("Could not open the newer proposal. Reload the review.");
+    }
+  }, [session, state.base, state.head, current, backend, patchUrl, onNavigate, announce]);
+
   const syncCurrent = useCallback((item: CompareItem) => {
     const id = new URLSearchParams(latest.current).get("change");
     if (id === item.change_id) setCurrent(item);
@@ -259,6 +286,7 @@ export function ReviewModeProvider({
       ontologyPath,
       hasPendingEdit: !!pendingEdit,
       syncCurrent,
+      openNewer,
       replaceChange: (previousId, item) => {
         if (new URLSearchParams(latest.current).get("change") !== previousId) return;
         setCurrent(item);
@@ -306,7 +334,7 @@ export function ReviewModeProvider({
     };
     // The pair is stable per `pairKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pairKey, blockedByDrafts, projectId, state, session, backend, viewer, treeKind, ontologyPath, pendingEdit, syncCurrent, canReview, scope, hasFilters, current, focusRequest, guard, patchUrl, router, move, leave, announce]);
+  }, [pairKey, blockedByDrafts, projectId, state, session, backend, viewer, treeKind, ontologyPath, pendingEdit, syncCurrent, openNewer, canReview, scope, hasFilters, current, focusRequest, guard, patchUrl, router, move, leave, announce]);
 
   useEffect(() => {
     if (!actionsRef) return;

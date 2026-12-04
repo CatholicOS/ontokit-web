@@ -6,7 +6,7 @@ import { normalizeCompareFilters, type CompareBackend, type CompareFilters, type
 import { ApiError } from "@/lib/api/client";
 import { createFixtureBackend, type FixtureBackend } from "@/lib/compare/fixtureBackend";
 import { COMPARE_DEMO_BASE, COMPARE_DEMO_HEAD, buildDemoHierarchy, buildDemoItems } from "@/lib/compare/fixtures";
-import { mayHaveClosure, useReviewSession } from "@/lib/hooks/useReviewSession";
+import { mayHaveClosure, supersededBy, useReviewSession } from "@/lib/hooks/useReviewSession";
 
 const refs = { base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD };
 let fixture: FixtureBackend;
@@ -275,5 +275,17 @@ describe("useReviewSession", () => {
     await act(async () => { expect(await result.current.bulk("accepted")).toEqual({ status: "blocked" }); });
     expect(write).not.toHaveBeenCalled();
     expect(result.current.counts?.total).toBeGreaterThan(0);
+  });
+});
+
+describe("supersededBy", () => {
+  it("reads the replacement a change_superseded refusal names", () => {
+    const refusal = new ApiError(409, "", JSON.stringify({ detail: { code: "change_superseded", change_id: "a".repeat(32), superseded_by: "b".repeat(32) } }));
+    expect(supersededBy(refusal)).toEqual({ changeId: "a".repeat(32), by: "b".repeat(32) });
+  });
+
+  it("ignores other refusals and a malformed replacement", () => {
+    expect(supersededBy(new ApiError(409, "", JSON.stringify({ detail: { code: "count_mismatch", will_overwrite: 2 } })))).toBeUndefined();
+    expect(supersededBy(new ApiError(409, "", JSON.stringify({ detail: { code: "change_superseded", superseded_by: "../x" } })))).toBeUndefined();
   });
 });

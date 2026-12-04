@@ -6,7 +6,7 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
  * from the API repository: it trusts the X-Smoke-User header, so the browser
  * only needs a session object for the editor to offer decisions. The project
  * comes from ui-tests/real-api/seed_review_project.py; the counts below follow
- * that draft: 46 changes, 45 decisions (Brief's move is one decision).
+ * that draft: 48 changes, 46 decisions (each of the two moves is one decision).
  *
  * The tests run in order against one project and build on each other's
  * decisions, ending in a pull request whose branch the API then reads back.
@@ -93,8 +93,8 @@ test.describe.configure({ mode: "serial" });
 test.beforeAll(async ({ request }) => {
   expect(process.env.REVIEW_PROJECT_ID, "REVIEW_PROJECT_ID").toBeTruthy();
   const fresh = await compare(request, {});
-  expect(fresh.total, "the seeded draft").toBe(46);
-  expect(fresh.summary.by_decision.undecided, "run against a freshly seeded project").toBe(46);
+  expect(fresh.total, "the seeded draft").toBe(48);
+  expect(fresh.summary.by_decision.undecided, "run against a freshly seeded project").toBe(48);
 });
 
 test("a viewer reads the review from the List link and gets no decision controls", async ({ page }) => {
@@ -102,7 +102,7 @@ test("a viewer reads the review from the List link and gets no decision controls
   await page.goto(`/projects/${project()}/compare?${new URLSearchParams(pair)}`);
   await page.getByRole("link", { name: "Review in Tree" }).click();
   await expect(page).toHaveURL((url) => url.pathname.endsWith("/editor") && url.searchParams.get("review") === "1");
-  await expect(progress(page)).toContainText("0 of 45 decided");
+  await expect(progress(page)).toContainText("0 of 46 decided");
   await expect(bar(page)).toContainText("You can read this review. Only project editors, admins, and owners decide changes.");
   for (const name of ["Accept shown", "Reject shown", "Create pull request"]) await expect(bar(page).getByRole("button", { name })).toHaveCount(0);
 
@@ -129,23 +129,27 @@ test("an editor enters from the List link; the tree shows changed branches with 
   await page.goto(`/projects/${project()}/compare?${new URLSearchParams(pair)}`);
   await shot(page, "list-desktop");
   await page.getByRole("link", { name: "Review in Tree" }).click();
-  await expect(progress(page)).toContainText("0 of 45 decided");
-  await expect(page.getByTestId("review-shown")).toHaveText("All 45 changes shown");
+  await expect(progress(page)).toContainText("0 of 46 decided");
+  await expect(page.getByTestId("review-shown")).toHaveText("All 46 changes shown");
   await expect(page).toHaveURL((url) => url.searchParams.get("branch") === "draft");
 
   // Only changed branches show, each with its roll-up count; the root's count is the bar's.
-  await expect(row(page, /^Legal Concept, 45 changes undecided in this branch$/)).toBeVisible();
+  await expect(row(page, /^Legal Concept, 46 changes undecided in this branch$/)).toBeVisible();
   await openEveryBranch(page);
   for (const name of [
     /^Actor, 8 changes undecided in this branch$/,
     /^Document, .*19 changes undecided in this branch$/,
-    /^Matter, .*12 changes undecided in this branch$/,
+    /^Matter, .*13 changes undecided in this branch$/,
     /^Remedy, 4 changes undecided in this branch$/,
     /^Alternative Dispute Resolution, added, .*11 changes undecided in this branch$/,
     /^Subpoena, added, 3 changes undecided$/,
     /^Writ of Assistance, removed in this draft, 3 changes undecided$/,
     /^Brief, moved from Document, 1 change undecided$/,
     /^Brief, no longer here, moved to Pleading$/,
+    /^Appeal, moved from Proceeding, 1 change undecided$/,
+    // Proceeding holds only the old place of Appeal, and says so.
+    /^Proceeding, no changes here; a class moved out of this branch$/,
+    /^Appeal, no longer here, moved to Litigation$/,
     /^Court, changed, AI proposal, 3 changes undecided$/,
   ]) await expect(row(page, name).first()).toBeVisible();
   // An unchanged class with no changed descendant stays out.
@@ -183,7 +187,7 @@ test("the detail pane accepts, rejects, and edits a change", async ({ page }) =>
   await french.getByRole("button", { name: "Save and accept" }).click();
   await expect(french).toContainText("Accepted with edit");
   await expect(french).toContainText("Cour");
-  await expect(progress(page)).toContainText("3 of 45 decided");
+  await expect(progress(page)).toContainText("3 of 46 decided");
   await expect(row(page, /^Court, changed, AI proposal, all 3 changes decided: 2 accepted, 1 rejected$/)).toBeVisible();
   await shot(page, "detail-desktop");
 
@@ -209,7 +213,7 @@ test("a branch accepts all its changes after a counted confirmation", async ({ p
   await shot(page, "branch-confirm-desktop");
   await confirm.getByRole("button", { name: /^Accept 4 changes$/ }).click();
   await expect(row(page, /^Remedy, all 4 changes decided in this branch: 4 accepted, 0 rejected$/)).toBeVisible();
-  await expect(progress(page)).toContainText("7 of 45 decided");
+  await expect(progress(page)).toContainText("7 of 46 decided");
   expect((await compare(page.request, { subtree: `${NS}Remedy`, decision: "accepted" })).total).toBe(4);
 });
 
@@ -228,7 +232,7 @@ test("rejecting an added class asks before it rejects the classes under it", asy
   await shot(page, "closure-confirm-desktop");
   await confirm.getByRole("button", { name: /^Reject 5 changes$/ }).click();
   await expect(row(page, /^Alternative Dispute Resolution, added, .*6 changes undecided in this branch; decided so far: 0 accepted, 5 rejected$/)).toBeVisible();
-  await expect(progress(page)).toContainText("12 of 45 decided");
+  await expect(progress(page)).toContainText("12 of 46 decided");
   const rejected = (await compare(page.request, { subtree: `${NS}DisputeResolution`, decision: "rejected" })).items;
   expect(rejected.map(({ entity, change_type }) => `${entity.iri.replace(NS, "")} ${change_type}`).sort()).toEqual([
     "Arbitration parent_added", "DisputeResolution entity_added", "DisputeResolution label_added",
@@ -239,7 +243,7 @@ test("rejecting an added class asks before it rejects the classes under it", asy
 test("the graph marks added, removed, changed, and moved classes, and a selected class shows its changes", async ({ page }) => {
   await signIn(page, "smoke-editor");
   await page.goto(reviewUrl({ view: "graph" }));
-  await expect(progress(page)).toContainText("12 of 45 decided");
+  await expect(progress(page)).toContainText("12 of 46 decided");
   const canvas = page.getByTestId("graph-pane");
   const node = (name: RegExp) => canvas.getByRole("button", { name });
   const graphOf = (name: string) => canvas.getByRole("group", { name: `Graph of ${name}` });
@@ -277,7 +281,7 @@ test("the graph marks added, removed, changed, and moved classes, and a selected
   await german.getByRole("button", { name: /^Accept for/ }).click();
   await expect(node(/^Contract, changed in this draft, 3 of 4 changes undecided$/)).toBeVisible();
   await expect(node(/^Lease, changed in this draft, 5 of 5 changes undecided$/)).toBeVisible();
-  await expect(progress(page)).toContainText("13 of 45 decided");
+  await expect(progress(page)).toContainText("13 of 46 decided");
   await shot(page, "graph-selected-desktop");
 });
 
@@ -285,7 +289,7 @@ test("on a phone the graph fills the pane and the selected class's changes open 
   await signIn(page, "smoke-editor");
   await page.setViewportSize({ width: 412, height: 915 });
   await page.goto(reviewUrl({ view: "graph" }));
-  await expect(progress(page)).toContainText("13 of 45 decided");
+  await expect(progress(page)).toContainText("13 of 46 decided");
   await bar(page).getByRole("button", { name: "Next" }).click();
   const canvas = page.getByTestId("graph-pane");
   await expect(canvas.getByRole("group", { name: /^Graph of / })).toBeVisible();
@@ -305,20 +309,20 @@ test("on a phone the graph fills the pane and the selected class's changes open 
 test("filters narrow by language, origin, and change type, and Accept shown covers what is left", async ({ page }) => {
   await signIn(page, "smoke-editor");
   await page.goto(reviewUrl());
-  await expect(progress(page)).toContainText("13 of 45 decided");
+  await expect(progress(page)).toContainText("13 of 46 decided");
 
   // Change type, from the Filters dialog.
   await bar(page).getByRole("button", { name: /^Filters/ }).click();
   const filters = page.getByRole("dialog", { name: "Filters" });
   await filters.getByRole("group", { name: "Change type" }).getByRole("button", { name: /^Definition added/ }).click();
-  await expect(page.getByTestId("review-shown")).toHaveText("3 of 45 changes shown");
+  await expect(page.getByTestId("review-shown")).toHaveText("3 of 46 changes shown");
   await page.keyboard.press("Escape");
   await openEveryBranch(page);
   // Lease has two parents in the draft, so it shows under both, with one count.
   await expect(row(page, /^Lease, changed, AI proposal, 1 change undecided$/)).toHaveCount(2);
   await expect(row(page, /^Court,/)).toHaveCount(0);
   await bar(page).getByRole("button", { name: "Clear filters" }).click();
-  await expect(page.getByTestId("review-shown")).toHaveText("All 45 changes shown");
+  await expect(page.getByTestId("review-shown")).toHaveText("All 46 changes shown");
 
   // Language and origin (flow F1): Spanish AI proposals, spot-check one, accept the rest shown.
   await bar(page).getByRole("button", { name: /^Filters/ }).click();
@@ -327,7 +331,7 @@ test("filters narrow by language, origin, and change type, and Accept shown cove
   await page.keyboard.press("Escape");
   await expect(page).toHaveURL((url) => url.searchParams.get("language") === "es" && url.searchParams.get("origin") === "ai");
   // Six Spanish AI labels: Contract, Court, Lease, Damages, Trial, Complaint. Judge's is a person's.
-  await expect(page.getByTestId("review-shown")).toHaveText("6 of 45 changes shown");
+  await expect(page.getByTestId("review-shown")).toHaveText("6 of 46 changes shown");
   await openEveryBranch(page);
   await expect(row(page, /^Judge,/)).toHaveCount(0);
   await openClass(page, "Trial");
@@ -338,23 +342,48 @@ test("filters narrow by language, origin, and change type, and Accept shown cove
   // Court's is rejected and Damages' accepted already; four are left.
   await expect(confirm).toContainText("Covers 4 changes matching");
   await confirm.getByRole("button", { name: /^Accept 4 changes$/ }).click();
-  await expect(progress(page)).toContainText("17 of 45 decided");
+  await expect(progress(page)).toContainText("17 of 46 decided");
   const spanish = (await compare(page.request, { language: "es", origin: "ai" })).items;
   expect(spanish.filter(({ decision }) => decision?.decision === "accepted")).toHaveLength(5);
   expect(spanish.find(({ entity }) => entity.iri === `${NS}Court`)?.decision?.decision).toBe("rejected");
 });
 
+test("a superseded change offers the way to the newer proposal", async ({ page }) => {
+  // The smoke server has no AI provider, so the API's own refusal body is replayed here for one write.
+  await signIn(page, "smoke-editor");
+  const trial = (await compare(page.request, { entity: `${NS}Trial` })).items;
+  const french = trial.find(({ language }) => language === "fr")!;
+  const newer = trial.find(({ language }) => language === "es")!;
+  await page.route(`${API}/api/v1/projects/${project()}/compare/decisions`, (route) => route.request().method() === "PUT"
+    ? route.fulfill({
+        status: 409, headers: { "access-control-allow-origin": "*" },
+        json: { detail: { code: "change_superseded", change_id: french.change_id, superseded_by: newer.change_id } },
+      })
+    : route.fallback());
+  await page.goto(reviewUrl());
+  await openEveryBranch(page);
+  await openClass(page, "Trial");
+  await change(page, /^Label added, French.* on Trial$/).getByRole("button", { name: /^Accept for/ }).click();
+  const alert = bar(page).getByRole("alert");
+  await expect(alert).toContainText("A newer AI proposal replaced this change. Decide the newer proposal instead.");
+  await shot(page, "superseded-desktop");
+  await alert.getByRole("button", { name: "Go to newer proposal" }).click();
+  await expect(page).toHaveURL((url) => url.searchParams.get("change") === newer.change_id);
+  await expect(bar(page).getByRole("alert")).toHaveCount(0);
+  await expect(page.locator(`[data-change-id="${newer.change_id}"]`)).toBeFocused();
+});
+
 test("Create pull request opens one with exactly the accepted changes; a reload offers Update", async ({ page }) => {
   await signIn(page, "smoke-editor");
   await page.goto(reviewUrl());
-  await expect(progress(page)).toContainText("17 of 45 decided");
+  await expect(progress(page)).toContainText("17 of 46 decided");
   const accepted = (await compare(page.request, { decision: "accepted" })).items;
   expect(accepted).toHaveLength(11);
 
   await bar(page).getByRole("button", { name: "Create pull request" }).click();
   const confirm = page.getByRole("dialog", { name: "Create pull request?" });
   await expect(confirm).toContainText("The pull request holds 11 accepted changes.");
-  await expect(confirm).toContainText("28 undecided changes will be left out.");
+  await expect(confirm).toContainText("29 undecided changes will be left out.");
   await shot(page, "pull-request-confirm-desktop");
   await confirm.getByRole("button", { name: "Create pull request" }).click();
   await expect(bar(page).getByRole("link", { name: /^Pull request #\d+ opened$/ })).toBeVisible();

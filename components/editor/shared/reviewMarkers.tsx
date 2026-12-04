@@ -53,9 +53,14 @@ export function reviewCountText(info: ReviewRowInfo, hasChildren: boolean) {
   const where = hasChildren ? " in this branch" : "";
   if (info.undecided > 0) return `${changes(info.undecided)} undecided${where}${split && `; decided so far${split}`}`;
   if (info.matching > 0) return `All ${changes(info.matching)} decided${where}${split}`;
-  // The old place of a moved class, and a branch that only leads to one, carry no changes of their own.
-  return info.status === "moved_from" || hasChildren ? "" : "Decided";
+  // The old place of a moved class carries no changes of its own; its row already says where the class went.
+  if (info.status === "moved_from") return "";
+  // A branch with nothing to decide is open only because a class moved out of it.
+  return hasChildren ? PASSAGE : "Decided";
 }
+
+/** Why a branch with no changes of its own is in the review tree. */
+export const PASSAGE = "No changes here; a class moved out of this branch";
 
 /** The row's full accessible name: every mark and count a sighted reviewer sees. */
 export function reviewRowLabel(label: string, info: ReviewRowInfo, hasChildren: boolean) {
@@ -89,6 +94,16 @@ export function ReviewAiMark() {
 export function ReviewCount({ info, hasChildren }: { info: ReviewRowInfo; hasChildren: boolean }) {
   const text = reviewCountText(info, hasChildren);
   if (!text) return null;
+  if (text === PASSAGE) {
+    // The ghost's dashed box, empty: this row holds only the old place of a moved class.
+    return (
+      <span role="img" aria-label={text} title={text} data-testid="review-row-passage" className="flex h-5 min-w-6 shrink-0 items-center justify-center">
+        <span className="flex h-4 w-4 items-center justify-center rounded-[3px] border border-dashed border-slate-500 text-slate-600 dark:border-slate-400 dark:text-slate-300">
+          <CornerUpRight aria-hidden="true" strokeWidth={3} className="h-2.5 w-2.5" />
+        </span>
+      </span>
+    );
+  }
   if (info.undecided === 0) {
     const { accepted = 0, rejected = 0 } = info;
     // A check says every change here is accepted; rejections show their own count beside it.

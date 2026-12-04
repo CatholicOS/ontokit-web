@@ -297,9 +297,12 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
           </p>
         )}
         {session.error && (
-          <p role="alert" className="flex items-center gap-2 font-medium text-red-700 dark:text-red-400">
+          <p role="alert" className="flex flex-wrap items-center gap-2 font-medium text-red-700 dark:text-red-400">
             <AlertTriangle aria-hidden="true" className="h-4 w-4" />
             {session.error}
+            {session.superseded && (
+              <Button type="button" size="sm" variant="outline" onClick={() => void review.openNewer()}>Go to newer proposal</Button>
+            )}
           </p>
         )}
         {bulkFailure && (
