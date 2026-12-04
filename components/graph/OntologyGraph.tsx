@@ -30,7 +30,7 @@ import {
   DEFAULT_GRAPH_VIEW,
   type GraphViewOptions,
 } from "@/lib/graph/lineage";
-import { focusViewport, layoutLineage, type GraphDirection } from "@/lib/graph/lineageLayout";
+import { focusViewport, fitViewport, layoutLineage, type GraphDirection } from "@/lib/graph/lineageLayout";
 import type { GraphChange, GraphData, GraphEdgeType, GraphNodeReview } from "@/lib/graph/types";
 import { NODE_CHANGE_STYLES, OntologyNode, type OntologyNodeData } from "./OntologyNode";
 import { EDGE_CHANGE_STYLES, EDGE_STYLES, OntologyEdge, type OntologyEdgeData } from "./OntologyEdge";
@@ -386,13 +386,16 @@ function GraphPanel({
     return { nodes: flowNodes, edges: flowEdges };
   }, [graphView, layout, navigate, expandNode, siblingStatuses]);
 
+  const framesWhole = !!reviewing;
   /** Put the focus node dead centre, zoomed to show the whole graph when it fits legibly. */
   const centerFocus = useCallback((duration = 0) => {
     const canvas = canvasRef.current, flow = flowRef.current;
     if (!canvas || !flow || !layout) return;
     const width = canvas.clientWidth || canvas.offsetWidth, height = canvas.clientHeight || canvas.offsetHeight;
-    void flow.setViewport(focusViewport(layout, { width, height }), { duration });
-  }, [layout]);
+    // Review frames every mark around the class; ordinary browsing keeps the focus dead centre.
+    const frame = framesWhole ? fitViewport : focusViewport;
+    void flow.setViewport(frame(layout, { width, height }), { duration });
+  }, [layout, framesWhole]);
 
   useEffect(() => {
     if (flowReady) centerFocus();

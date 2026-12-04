@@ -25,6 +25,7 @@ import { EntityTreeToolbar } from "@/components/editor/shared/EntityTreeToolbar"
 import { ChangedEntitiesProvider } from "@/components/editor/shared/ChangedEntitiesContext";
 import { RecentChangesTree } from "@/components/editor/shared/RecentChangesToggle";
 import { useReviewMode } from "@/components/review/ReviewModeProvider";
+import { ReviewGraphDetail, usePhoneGraphHeight } from "@/components/review/ReviewGraphDetail";
 import { useReviewDetailRef } from "@/lib/hooks/useReviewTree";
 import { TrustExplainer, mintingLockReason, type TrustGate } from "@/components/editor/TrustExplainer";
 import { useInvalidateChangedEntitiesAfterSave } from "@/lib/hooks/useChangedEntities";
@@ -322,6 +323,8 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
   const guardReviewNavigation = useReviewNavigationGuard();
   const [ownShowGraph, setOwnShowGraph] = useState(false);
   const showGraph = reviewView ? reviewView === "graph" : ownShowGraph;
+  const graphPaneRef = useRef<HTMLDivElement>(null);
+  usePhoneGraphHeight(graphPaneRef, !!reviewView && showGraph);
   const setShowGraph = useCallback((show: boolean) => {
     if (!reviewView) setOwnShowGraph(show);
     else if (show !== (reviewView === "graph")) guardReviewNavigation(() => onReviewViewChange?.(show ? "graph" : "tree"));
@@ -789,12 +792,15 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
           </button>
         </div>
         {/* In review the graph and the class it selects share the pane, so a clicked class shows its changes. */}
-        <div className={cn("max-md:min-h-0 max-md:flex-1 md:h-full", showGraph && reviewView && "md:flex md:flex-col lg:flex-row")}>
+        <div className={cn("max-md:min-h-0 max-md:flex-1 md:h-full", showGraph && reviewView && "max-md:pb-14 md:flex md:flex-col lg:flex-row")}>
         {showGraph && (
           // Phones drop the fixed-height chain, but React Flow needs a definite
           // height: fill the viewport below the sticky header (4rem) and the
-          // sticky Back bar (~3.25rem).
-          <div data-testid="graph-pane" className={cn("flex h-full flex-col max-md:min-h-80", reviewView ? "min-w-0 max-lg:h-3/5 max-md:h-[60dvh] lg:flex-1" : "max-md:h-[calc(100dvh-7.25rem)]")}>
+          // sticky Back bar (~3.25rem). In review a phone gives the canvas what
+          // the screen has left above the docked sheet's one-line peek.
+          <div ref={graphPaneRef} data-testid="graph-pane" className={cn("flex h-full flex-col max-md:min-h-80", reviewView ? "min-w-0 max-md:h-[var(--review-graph-h,60dvh)] md:max-lg:h-3/5 lg:flex-1" : "max-md:h-[calc(100dvh-7.25rem)]")}>
+            {/* In review the bar's Tree, Graph, and List switch owns the view. */}
+            {!reviewView && (
             <div className="flex items-center gap-2 border-b border-slate-200 px-3 py-1.5 dark:border-slate-700">
               <button
                 onClick={() => setShowGraph(false)}
@@ -805,6 +811,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
                 Back to Details
               </button>
             </div>
+            )}
             <div className="min-h-0 flex-1">
               <OntologyGraph
                 focusIri={selectedIri}
@@ -819,9 +826,10 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
           </div>
         )}
         {(!showGraph || reviewView) && (
-        <div
-          data-testid={showGraph ? "review-graph-detail" : undefined}
-          className={showGraph ? "min-h-0 overflow-y-auto border-slate-200 max-lg:border-t md:max-lg:h-2/5 lg:h-full lg:w-[27rem] lg:shrink-0 lg:border-l dark:border-slate-700" : "contents"}
+        <ReviewGraphDetail
+          docked={showGraph}
+          iri={activeTab === "classes" ? selectedIri : null}
+          label={selectedIri ? (selectedNodeFallback?.iri === selectedIri ? selectedNodeFallback.label : treeLabelHints.get(selectedIri)) ?? getLocalName(selectedIri) : undefined}
         >
         {activeTab === "classes" ? (
           <ClassDetailPanel
@@ -922,7 +930,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             labelHints={treeLabelHintsRecord}
           />
         )}
-        </div>
+        </ReviewGraphDetail>
         )}
         </div>
       </div>

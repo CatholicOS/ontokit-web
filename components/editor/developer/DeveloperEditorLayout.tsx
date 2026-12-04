@@ -9,6 +9,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { EntitySourcePreview } from "@/components/editor/EntitySourcePreview";
 import { FileCode, TreePine, Code, Share2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ReviewGraphDetail, usePhoneGraphHeight } from "@/components/review/ReviewGraphDetail";
 import { Button } from "@/components/ui/button";
 import { LLMBudgetBanner } from "@/components/editor/LLMBudgetBanner";
 import { LLMRoleBadge } from "@/components/editor/LLMRoleBadge";
@@ -355,6 +356,8 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
   const guardReviewNavigation = useReviewNavigationGuard();
   const [ownViewMode, setOwnViewMode] = useState<DeveloperView>("tree");
   const viewMode: DeveloperView = reviewView ?? ownViewMode;
+  const graphPaneRef = useRef<HTMLDivElement>(null);
+  usePhoneGraphHeight(graphPaneRef, !!reviewView && viewMode === "graph");
   const setViewMode = useCallback((mode: DeveloperView) => {
     if (!reviewView) setOwnViewMode(mode);
     else if (mode !== "source" && mode !== reviewView) guardReviewNavigation(() => onReviewViewChange?.(mode));
@@ -531,6 +534,48 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
     }
   }, [sourceIriIndex, sourceEditorRef, setPendingScrollIri, setViewMode]);
 
+  const classDetail = (
+    <ClassDetailPanel
+      // Remount on selection change so internal edit-state and
+      // refs reset cleanly between selections.
+      key={selectedIri ?? "no-class"}
+      projectId={projectId}
+      classIri={selectedIri}
+      accessToken={accessToken}
+      branch={classDetailBranch}
+      onNavigateToClass={(iri) => navigateToNode(iri)}
+      onNavigateToSource={handleNavigateToSource}
+      onCopyIri={onCopyIri}
+      selectedNodeFallback={selectedNodeFallback}
+      canEdit={canEdit || isSuggestionMode}
+      onUpdateClass={onUpdateClass}
+      refreshKey={detailRefreshKey}
+      showSignInToEdit={showSignInToEdit}
+      onSignInToEdit={onSignInToEdit}
+      canPropose={canPropose}
+      onProposeEdit={onProposeEdit}
+      isProposeEditStarting={isProposeEditStarting}
+      isAnonymousProposalMode={isAnonymousProposalMode}
+      canUseLLM={llmGate.canUseLLM}
+      llmSuggestionLockedReason={llmSuggestionLockedReason}
+      byoKey={byoEntry?.key}
+      onAddSuggestedChild={onAddSuggestedChild}
+      classAcceptanceLockedReason={classAcceptanceLockedReason}
+      autoSuggestAnnotationsOnMount={isAutoSuggesting}
+      autoSuggestOnMount={suggestionIntent}
+      onAutoSuggestConsumed={consumeSuggestionIntent}
+      headerActions={selectedIri ? (
+        <BranchNavigator
+          nodes={nodes}
+          selectedIri={selectedIri}
+          onNavigate={(iri) => selectNode(iri)}
+          autoSuggestOnNavigate={true}
+          scheduleAutoSuggest={handleAutoSuggest}
+        />
+      ) : undefined}
+    />
+  );
+
   const layout = (
     <div className="flex h-full min-w-0 flex-col max-md:h-auto">
       {/* LLM Budget Banner — spans full width, below toolbar, above content */}
@@ -609,16 +654,35 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
       {/* Content Area */}
       <div ref={contentRef} className="relative flex min-w-0 flex-1 overflow-hidden max-md:flex-col max-md:overflow-visible">
         {viewMode === "graph" ? (
-          <div className="min-w-0 flex-1 bg-white max-md:h-[70dvh] max-md:flex-none dark:bg-slate-800">
-            <OntologyGraph
-              focusIri={selectedIri}
-              projectId={projectId}
-              accessToken={accessToken}
-              branch={activeBranch}
-              labelHints={treeLabelHints}
-              // Clicking a node refocuses the graph; the view switch leaves it.
-              onNavigateToClass={navigateToNode}
-            />
+          // In review the graph and the class it selects share the area, as in the Standard layout.
+          <div className={cn("flex min-w-0 flex-1 bg-white dark:bg-slate-800", reviewView && "max-md:pb-14 md:max-lg:flex-col")}>
+            <div
+              ref={graphPaneRef}
+              data-testid="graph-pane"
+              className={cn("min-w-0 flex-1 max-md:flex-none", reviewView
+                // A phone gives the canvas everything above the docked sheet's one-line peek.
+                ? "max-md:h-[var(--review-graph-h,60dvh)] max-md:w-full md:max-lg:h-3/5 md:max-lg:flex-none"
+                : "max-md:h-[70dvh] max-md:w-full")}
+            >
+              <OntologyGraph
+                focusIri={selectedIri}
+                projectId={projectId}
+                accessToken={accessToken}
+                branch={activeBranch}
+                labelHints={treeLabelHints}
+                // Clicking a node refocuses the graph; the view switch leaves it.
+                onNavigateToClass={navigateToNode}
+              />
+            </div>
+            {reviewView && (
+              <ReviewGraphDetail
+                docked
+                iri={selectedIri}
+                label={selectedIri ? (selectedNodeFallback?.iri === selectedIri ? selectedNodeFallback.label : treeLabelHints.get(selectedIri)) ?? getLocalName(selectedIri) : undefined}
+              >
+                {classDetail}
+              </ReviewGraphDetail>
+            )}
           </div>
         ) : viewMode === "tree" ? (
           <>
@@ -769,45 +833,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
               </Tabs.List>
               <Tabs.Content value="detail" forceMount hidden={detailTab !== "detail"} inert={detailTab !== "detail"} className="min-h-0 flex-1 overflow-auto">
               {activeTab === "classes" ? (
-                <ClassDetailPanel
-                  // Remount on selection change so internal edit-state and
-                  // refs reset cleanly between selections.
-                  key={selectedIri ?? "no-class"}
-                  projectId={projectId}
-                  classIri={selectedIri}
-                  accessToken={accessToken}
-                  branch={classDetailBranch}
-                  onNavigateToClass={(iri) => navigateToNode(iri)}
-                  onNavigateToSource={handleNavigateToSource}
-                  onCopyIri={onCopyIri}
-                  selectedNodeFallback={selectedNodeFallback}
-                  canEdit={canEdit || isSuggestionMode}
-                  onUpdateClass={onUpdateClass}
-                  refreshKey={detailRefreshKey}
-                  showSignInToEdit={showSignInToEdit}
-                  onSignInToEdit={onSignInToEdit}
-                  canPropose={canPropose}
-                  onProposeEdit={onProposeEdit}
-                  isProposeEditStarting={isProposeEditStarting}
-                  isAnonymousProposalMode={isAnonymousProposalMode}
-                  canUseLLM={llmGate.canUseLLM}
-                  llmSuggestionLockedReason={llmSuggestionLockedReason}
-                  byoKey={byoEntry?.key}
-                  onAddSuggestedChild={onAddSuggestedChild}
-                  classAcceptanceLockedReason={classAcceptanceLockedReason}
-                  autoSuggestAnnotationsOnMount={isAutoSuggesting}
-                  autoSuggestOnMount={suggestionIntent}
-                  onAutoSuggestConsumed={consumeSuggestionIntent}
-                  headerActions={selectedIri ? (
-                    <BranchNavigator
-                      nodes={nodes}
-                      selectedIri={selectedIri}
-                      onNavigate={(iri) => selectNode(iri)}
-                      autoSuggestOnNavigate={true}
-                      scheduleAutoSuggest={handleAutoSuggest}
-                    />
-                  ) : undefined}
-                />
+                classDetail
               ) : activeTab === "properties" ? (
                 <PropertyDetailPanel
                   key={selectedPropertyIri ?? "no-property"}
