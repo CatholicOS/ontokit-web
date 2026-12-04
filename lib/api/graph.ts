@@ -26,11 +26,16 @@ interface GraphRequestOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * Fetch the server-built graph around a class. Resolves null when neither the
+ * current nor the legacy route answers (an API release without a graph route,
+ * or an unknown class), so the caller can fall back to class lookups.
+ */
 export async function getEntityGraph(
   projectId: string,
   classIri: string,
   { branch, token, signal }: GraphRequestOptions = {},
-): Promise<GraphData> {
+): Promise<GraphData | null> {
   const base = `/api/v1/projects/${projectId}/ontology`;
   const options = {
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
@@ -58,6 +63,7 @@ export async function getEntityGraph(
     body = await requestGraph();
   } catch (error) {
     if (error instanceof SyntaxError) throw new Error("Invalid graph response", { cause: error });
+    if (error instanceof ApiError && error.status === 404 && !signal?.aborted) return null;
     throw error;
   }
 

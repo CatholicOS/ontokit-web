@@ -360,9 +360,11 @@ export function useGraphData({
 
         // Class details add relationships outside the server traversal and
         // preserve expandable nodes, external links, and deprecation metadata.
+        // They also build the whole graph when the API serves no graph route.
         const focusDetail = await fetchDetail(focus);
         if (signal.aborted) return;
         if (!focusDetail) {
+          if (!server) throw new Error("No graph source answered for the selected class");
           buildGraph(focus);
           return;
         }

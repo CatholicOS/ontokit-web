@@ -49,7 +49,30 @@ describe('graph lifecycle through HTTP, neighbor resolution and graph constructi
     expect(result.current.graphData).toBeNull();
     expect(result.current.error).toBe('Could not load the relationship graph.');
     expect(result.current.resolvedCount).toBe(0);
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('builds the graph from class lookups when the API serves no graph route', async () => {
+    const graphRequests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      const path = decodeURIComponent(new URL(String(input)).pathname);
+      if (path.endsWith('/classes/graph') || path.includes('/ontology/graph/')) {
+        graphRequests.push(path);
+        return Response.json({ detail: 'Not Found' }, { status: 404 });
+      }
+      if (path.endsWith('/ancestors')) return Response.json({ nodes: [] });
+      if (path.endsWith('/search')) return Response.json({ results: [] });
+      const name = path.split('/').at(-1)!;
+      return Response.json(detail(name, name === 'Focus' ? [iri('Parent')] : []));
+    }));
+    const { result } = renderHook(() => useGraphData({ focusIri: iri('Focus'), projectId: 'project' }));
+    await waitFor(() => expect(result.current.graphData).not.toBeNull());
+    expect(result.current.error).toBeNull();
+    expect(graphRequests).toHaveLength(2);
+    expect(result.current.graphData?.nodes.map(node => node.id).sort()).toEqual([iri('Focus'), iri('Parent')]);
+    expect(result.current.graphData?.edges).toEqual([
+      expect.objectContaining({ source: iri('Focus'), target: iri('Parent'), edgeType: 'subClassOf' }),
+    ]);
   });
 
   it('aborts a pending graph request on unmount without starting class lookups', async () => {

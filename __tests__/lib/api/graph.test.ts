@@ -60,9 +60,17 @@ describe("getEntityGraph", () => {
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer fixture");
   });
 
-  it("surfaces 404 when both routes fail", async () => {
+  it("resolves null when neither route serves a graph, so the caller can build one from class lookups", async () => {
     fetcher.mockImplementation(async () => Response.json({ detail: "Not Found" }, { status: 404 }));
-    await expect(getEntityGraph("project", focus)).rejects.toMatchObject({ status: 404 });
+    await expect(getEntityGraph("project", focus)).resolves.toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("surfaces a legacy-route 500 after the current route returns 404", async () => {
+    fetcher
+      .mockResolvedValueOnce(Response.json({ detail: "Not Found" }, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ detail: "Server error" }, { status: 500 }));
+    await expect(getEntityGraph("project", focus)).rejects.toMatchObject({ status: 500 });
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
