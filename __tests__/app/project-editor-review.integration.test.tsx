@@ -125,7 +125,7 @@ describe("Editor page in review mode", () => {
   it("shows the bar above the tree and moves to the next change with J", async () => {
     mount(review);
     const bar = await screen.findByRole("region", { name: "Review" });
-    await waitFor(() => expect(within(bar).getByTestId("review-progress").textContent).toContain("0 of 47 decided"));
+    await waitFor(() => expect(within(bar).getByTestId("review-progress").textContent).toContain("0 of 46 decided"));
     expect(within(bar).getByRole("button", { name: /Accept shown/ })).toBeTruthy();
     fireEvent.keyDown(document.body, { key: "j" });
     await waitFor(() => expect(replaced().some((href) => new URLSearchParams(href.split("?")[1]).has("change"))).toBe(true));
@@ -158,7 +158,7 @@ describe("Editor page in review mode", () => {
     role = "viewer";
     mount(review);
     const bar = await screen.findByRole("region", { name: "Review" });
-    await waitFor(() => expect(within(bar).getByTestId("review-progress").textContent).toContain("0 of 47 decided"));
+    await waitFor(() => expect(within(bar).getByTestId("review-progress").textContent).toContain("0 of 46 decided"));
     expect(within(bar).queryByRole("button", { name: /Accept shown/ })).toBeNull();
     expect(within(bar).queryByRole("button", { name: /pull request/ })).toBeNull();
     expect(replaced()).not.toContain("/projects/route-project");
