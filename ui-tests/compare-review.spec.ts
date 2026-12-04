@@ -49,7 +49,7 @@ test("reviews an AI-enriched draft end to end", async ({ page, baseURL }, testIn
   await expect(page.getByRole("heading", { name: "Compare and review", level: 1 })).toBeVisible({ timeout: 60_000 });
   await expect(page.getByLabel("Base (original)")).toHaveValue("main");
   await expect(page.getByLabel("Head (draft)")).toHaveValue("ai-draft/enrichment-2026-12-04");
-  await expect(page.getByRole("heading", { name: /changes across 12 entities/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /changes across 13 entities/ })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Lease", level: 3, exact: true })).toBeVisible();
   await expect(reviewCount(page)).toContainText("0 accepted");
   await screenshot(page, `${prefix}-1-overview`);
@@ -158,7 +158,7 @@ test("starts dark mode with readable contrast", async ({ page, baseURL }, testIn
     try { localStorage.setItem("theme", "dark"); } catch { /* storage may be unavailable */ }
   });
   await page.goto(DEMO);
-  await expect(page.getByRole("heading", { name: /changes across 12 entities/ })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("heading", { name: /changes across 13 entities/ })).toBeVisible({ timeout: 60_000 });
   await axe(page);
   await screenshot(page, "desktop-6-dark");
 });
