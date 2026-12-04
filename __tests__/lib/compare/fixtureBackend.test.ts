@@ -92,6 +92,19 @@ describe("fixture backend", () => {
     expect((await backend.compare({ ...refs, decision: ["accepted"] })).total).toBe(0);
   });
 
+  it("pages decision marks using the last change ID as the exclusive cursor", async () => {
+    const backend = demo();
+    const first = await backend.compare(refs);
+    await backend.setDecisions(pairOf(first), first.items.slice(0, 3).map(({ change_id }) => ({ change_id, decision: "accepted" })));
+    const ordered = first.items.slice(0, 3).map(({ change_id }) => change_id).sort();
+    const marks = await backend.listDecisions({ ...refs, limit: 2 });
+    expect(marks.items.map(({ change_id }) => change_id)).toEqual(ordered.slice(0, 2));
+    expect(marks.next_cursor).toBe(ordered[1]);
+    const tail = await backend.listDecisions({ ...refs, limit: 2, cursor: marks.next_cursor! });
+    expect(tail.items.map(({ change_id }) => change_id)).toEqual(ordered.slice(2));
+    expect(tail.next_cursor).toBeNull();
+  });
+
   it("stores an accepted literal edit separately without changing statement origin", async () => {
     const backend = demo();
     const loaded = await backend.compare({ ...refs, origin: ["ai"], change_type: ["label_added"] });

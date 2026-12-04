@@ -21,6 +21,7 @@ import {
 import {
   COMPARE_PAGE_SIZE,
   MAX_DECISION_BATCH,
+  MAX_COMPARE_PAGE_SIZE,
   normalizeCompareFilters,
   sanitizeRef,
   type CompareDecision,
@@ -253,15 +254,25 @@ export default function ComparePage() {
     const entry = currentUndo;
     if (!entry || !pair) return;
     const result = await run(async () => {
-      const stored = await backend.listDecisions(pair);
-      if (activePair.current !== pairContext) return;
-      if (stored.base_sha !== pair.base_sha || stored.head_sha !== pair.head_sha) return "moved";
-      const current = new Map(stored.items.map((mark) => [mark.change_id, mark]));
-      for (const expected of entry.expected) {
-        const mark = current.get(expected.change_id);
-        if (!mark || mark.stale || mark.orphaned || mark.decision !== expected.decision
-          || (mark.edited_value?.value ?? null) !== (expected.edited_value ?? null)
-          || mark.comment !== (expected.comment ?? null)) return "changed";
+      const expectedById = new Map(entry.expected.map((mark) => [mark.change_id, mark]));
+      const ids = [...expectedById.keys()].sort();
+      const limit = ids.length === 1 ? 1 : MAX_COMPARE_PAGE_SIZE;
+      const first = BigInt(`0x${ids[0]}`);
+      let cursor = first > 0n ? (first - 1n).toString(16).padStart(32, "0") : undefined;
+      while (expectedById.size) {
+        const stored = await backend.listDecisions({ ...pair, cursor, limit });
+        if (activePair.current !== pairContext) return;
+        if (stored.base_sha !== pair.base_sha || stored.head_sha !== pair.head_sha) return "moved";
+        for (const mark of stored.items) {
+          const expected = expectedById.get(mark.change_id);
+          if (!expected) continue;
+          if (mark.stale || mark.orphaned || mark.decision !== expected.decision
+            || (mark.edited_value?.value ?? null) !== (expected.edited_value ?? null)
+            || mark.comment !== (expected.comment ?? null)) return "changed";
+          expectedById.delete(mark.change_id);
+        }
+        if (expectedById.size && (!stored.next_cursor || stored.next_cursor >= ids[ids.length - 1])) return "changed";
+        cursor = stored.next_cursor ?? undefined;
       }
       await backend.setDecisions(pair, entry.marks);
       return "restored";

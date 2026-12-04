@@ -197,14 +197,24 @@ export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = C
         new Map(matching.map((entry) => [entry.change_id, entry])));
     }),
 
-    listDecisions: (refs) => wait(() => {
-      checkRefs(refs);
+    listDecisions: (query) => wait(() => {
+      checkRefs(query);
+      const { limit = COMPARE_PAGE_SIZE, cursor } = query;
+      if (limit < 1 || limit > MAX_COMPARE_PAGE_SIZE || !Number.isInteger(limit)
+        || (cursor !== undefined && !/^[0-9a-f]{32}$/.test(cursor))) {
+        throw badRequest("Invalid decision page.");
+      }
       const ids = new Set(dataset.map(({ change_id }) => change_id));
+      const rows = [...marks.values()]
+        .filter((mark) => cursor === undefined || mark.change_id > cursor)
+        .sort((a, b) => a.change_id.localeCompare(b.change_id))
+        .slice(0, limit + 1);
+      const items = rows.slice(0, limit).map((mark) => ({
+        ...mark, stale: mark.base_sha !== baseSha || mark.head_sha !== headSha(), orphaned: !ids.has(mark.change_id),
+      }));
       return {
-        base, head, base_sha: baseSha, head_sha: headSha(),
-        items: [...marks.values()].sort((a, b) => a.change_id.localeCompare(b.change_id)).map((mark) => ({
-          ...mark, stale: mark.base_sha !== baseSha || mark.head_sha !== headSha(), orphaned: !ids.has(mark.change_id),
-        })),
+        base, head, base_sha: baseSha, head_sha: headSha(), items,
+        next_cursor: rows.length > limit ? items[items.length - 1].change_id : null,
       };
     }),
 

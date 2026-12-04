@@ -86,7 +86,10 @@ function stubApi() {
     }
     const { decisions, decision, filters, title, ...pair } = body ?? {};
     if (path === "/compare/decisions" && init?.method === "GET") {
-      return toResponse(() => backend.listDecisions({ base: url.searchParams.get("base")!, head: url.searchParams.get("head")! }));
+      return toResponse(() => backend.listDecisions({
+        base: url.searchParams.get("base")!, head: url.searchParams.get("head")!,
+        limit: Number(url.searchParams.get("limit")) || undefined, cursor: url.searchParams.get("cursor") ?? undefined,
+      }));
     }
     if (path === "/compare/decisions" && init?.method === "PUT") return toResponse(() => backend.setDecisions(pair, decisions));
     if (path === "/compare/decisions/bulk" && init?.method === "POST") return toResponse(() => backend.setDecisionsByFilter(pair, decision, filters));
@@ -237,6 +240,31 @@ describe("Compare page", () => {
       { change_id: changeId, decision: "rejected", comment: "Reviewed elsewhere" },
     ]);
     expect(count()).toContain("1 rejected");
+  });
+
+  it("checks only the relevant stored mark when undoing a change beyond the first decision page", async () => {
+    const user = userEvent.setup();
+    backend = createFixtureBackend({
+      items: buildLargeItems(101).map((item) => ({ ...item, entity: { ...item.entity, label: item.entity.iri } })),
+    });
+    const first = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD, limit: 101 });
+    await backend.setDecisionsByFilter(first, "accepted", {});
+    const target = first.items.find((item) => item.change_id === "64".padStart(32, "0"))!;
+    renderPage();
+    await loaded();
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    await screen.findByText("101–101 of 101 matching changes");
+    const row = screen.getByRole("listitem");
+    expect(row.getAttribute("data-change-id")).toBe(target.change_id);
+    await user.click(within(row).getByRole("button", { name: /^Reject:/ }));
+    await waitFor(() => expect(count()).toContain("1 rejected"));
+    await user.click(screen.getByRole("button", { name: /^Undo: rejected/ }));
+    await waitFor(() => expect(count()).toContain("101 accepted"));
+    const read = vi.mocked(fetch).mock.calls.find(([input, init]) =>
+      new URL(String(input)).pathname.endsWith("/compare/decisions") && init?.method === "GET");
+    const params = new URL(String(read?.[0])).searchParams;
+    expect(params.get("limit")).toBe("1");
+    expect(params.get("cursor")).toBe("63".padStart(32, "0"));
   });
 
   it("bulk-accepts every change matching the active filter after confirming, then undoes it", async () => {

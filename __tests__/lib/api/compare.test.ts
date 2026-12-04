@@ -104,17 +104,18 @@ describe("compareApi", () => {
   });
 
   it("lists stored decisions by ref and uploads draft intake as multipart form data", async () => {
-    const decisions = { ...pair, items: [{ change_id: "c1", decision: "accepted", stale: true, orphaned: false }] };
+    const cursor = "1".repeat(32);
+    const decisions = { ...pair, next_cursor: "2".repeat(32), items: [{ change_id: "2".repeat(32), decision: "accepted", stale: true, orphaned: false }] };
     const draft = { branch: "draft/upload-123", base: "main", base_sha: pair.base_sha, head_sha: pair.head_sha, batch_id: "123", changes: 2, statements_recorded: 2, compare_url: "/api/v1/projects/p/compare?base=main&head=draft%2Fupload-123" };
     mockOk(decisions);
     mockOk(draft);
     const client = compareApi("p", "test-bearer");
-    expect(await client.listDecisions({ base: pair.base, head: pair.head })).toEqual(decisions);
+    expect(await client.listDecisions({ base: pair.base, head: pair.head, limit: 1, cursor })).toEqual(decisions);
     const file = new File(["# demo"], "draft.ttl");
     expect(await client.uploadDraft({ file, name: "Upload", base: "main", model: "test-model" })).toEqual(draft);
     const [read, write] = mockFetch.mock.calls;
     expect(new URL(read[0]).pathname).toBe("/api/v1/projects/p/compare/decisions");
-    expect(Object.fromEntries(new URL(read[0]).searchParams)).toEqual({ base: pair.base, head: pair.head });
+    expect(Object.fromEntries(new URL(read[0]).searchParams)).toEqual({ base: pair.base, head: pair.head, limit: "1", cursor });
     expect(new URL(write[0]).pathname).toBe("/api/v1/projects/p/drafts");
     expect(write[1].method).toBe("POST");
     expect(new Headers(write[1].headers).get("Authorization")).toBe("Bearer test-bearer");

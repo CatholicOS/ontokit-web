@@ -133,8 +133,14 @@ export interface StoredDecision extends Omit<CompareDecisionMark, "user_id"> {
   orphaned: boolean;
 }
 
+export interface DecisionListQuery extends Pick<ComparePair, "base" | "head"> {
+  cursor?: string;
+  limit?: number;
+}
+
 export interface DecisionListResponse extends ComparePair {
   items: StoredDecision[];
+  next_cursor: string | null;
 }
 
 export interface ComparePullRequestResult {
@@ -245,7 +251,7 @@ export interface CompareBackend {
   compare(query: CompareQuery): Promise<CompareResponse>;
   setDecisions(pair: ComparePair, marks: DecisionMark[]): Promise<DecisionResult>;
   setDecisionsByFilter(pair: ComparePair, decision: CompareDecision, filters: CompareFilters, comment?: string): Promise<DecisionResult>;
-  listDecisions(pair: Pick<ComparePair, "base" | "head">): Promise<DecisionListResponse>;
+  listDecisions(query: DecisionListQuery): Promise<DecisionListResponse>;
   createPullRequest(pair: ComparePair, title?: string, description?: string): Promise<ComparePullRequestResult>;
   requestRevision?(pair: ComparePair, changeIds: string[], instruction: string): Promise<RevisionResult>;
   listRefs(): Promise<CompareRefs>;
@@ -290,8 +296,8 @@ export function compareApi(projectId: string, token?: string): CompareBackend & 
       api.post<DecisionResult>(`${path}/decisions/bulk`, {
         ...pair, decision, filters: normalizeCompareFilters(filters), comment,
       }, { headers }),
-    listDecisions: ({ base, head }) =>
-      api.get<DecisionListResponse>(`${path}/decisions`, { headers, params: { base, head } }),
+    listDecisions: ({ base, head, limit, cursor }) =>
+      api.get<DecisionListResponse>(`${path}/decisions`, { headers, params: { base, head, limit, cursor } }),
     createPullRequest: (pair, title, description) =>
       api.post<ComparePullRequestResult>(`${path}/apply`, { ...pair, title: title?.trim(), description }, { headers }),
     uploadDraft: ({ file, name, base, model }) => {

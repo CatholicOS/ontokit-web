@@ -9,7 +9,7 @@ access. Writes require authentication and an owner, admin, or editor role.
 | Method and path | Request | Success |
 | --- | --- | --- |
 | `GET /compare` | Required `base` and `head` branch names or commit hashes. Repeated `change_type`, `language`, `origin`, `entity_type`, and `decision` filters. Optional opaque `cursor` (512 characters maximum) and `limit` (1–500, default 100). | Ref names and resolved SHAs, whole-comparison `summary`, filtered `total`, current `items`, nullable `next_cursor`. |
-| `GET /compare/decisions` | `base` and `head` query parameters. | Ref names and resolved SHAs, with all stored marks and their `stale` and `orphaned` flags. |
+| `GET /compare/decisions` | `base` and `head`, optional `limit` (1–500, default 100) and 32-digit lowercase hex `cursor`. | Ref names and resolved SHAs, stored marks in change-ID order with `stale` and `orphaned` flags, and nullable `next_cursor`. |
 | `PUT /compare/decisions` | Ref names and SHAs, and `decisions` with 1–500 entries. An entry has a lowercase hexadecimal `change_id`, `decision`, optional text `edited_value`, and optional `comment`. | `{ updated }`. |
 | `POST /compare/decisions/bulk` | Ref names and SHAs, `filters`, `decision`, optional `comment`. | `{ updated }`. Replaces each matching mark, including any edit or comment. |
 | `POST /compare/apply` | Ref names and SHAs, optional `title` (500 characters maximum) and `description` (20,000 maximum). | 201 with `branch`, `commit_sha`, `applied`, `pull_request_number`, and `pull_request_id`. Creates the PR into the base branch. |
