@@ -840,7 +840,7 @@ export function DeveloperEditorLayout(props: DeveloperEditorLayoutProps) {
                 <EntitySourcePreview
                   key={sourceScopeKey}
                   iri={activeTab === "classes" ? selectedIri : activeTab === "properties" ? selectedPropertyIri : selectedIndividualIri}
-                  sourceContent={sourceMatchesScope ? sourceContent : ""}
+                  sourceContent={sourceMatchesScope ? (sourceDraft?.content ?? sourceContent) : ""}
                   filePath={sourceFilePath}
                   isReady={isSourceReady}
                   isLoading={isLoadingSource || isPreloading}

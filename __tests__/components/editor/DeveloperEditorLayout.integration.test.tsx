@@ -216,6 +216,27 @@ describe("developer layout real tree/detail integration", () => {
     expect(screen.getByRole("tab", { name: "Entity source" }).getAttribute("aria-selected")).toBe("true");
   });
 
+  it("shows the unsaved source draft in the entity preview after returning to Tree", async () => {
+    const p = props({ selectedIri: layoutNs + "first", canEdit: true, sourceFilePath: "ontology.ttl" });
+    const { rerender } = mount(p);
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Entity source" }), { button: 0, ctrlKey: false });
+    expect((await screen.findByLabelText("Source excerpts")).textContent).toContain('rdfs:label "First relation"');
+    fireEvent.click(screen.getByRole("button", { name: "Open full source" }));
+
+    const draft = {
+      baseContent: p.sourceContent,
+      baseRevision: "draft-base",
+      content: p.sourceContent + '\n:first rdfs:comment "Unsaved source note" .',
+    };
+    rerender(<LayoutProviders><DeveloperEditorLayout {...p} sourceDraft={draft} /></LayoutProviders>);
+    fireEvent.click(screen.getByRole("button", { name: "Tree" }));
+    expect((await screen.findByLabelText("Source excerpts")).textContent).toContain('rdfs:comment "Unsaved source note"');
+
+    rerender(<LayoutProviders><DeveloperEditorLayout {...p} sourceDraft={{ ...draft, content: "" }} /></LayoutProviders>);
+    expect(await screen.findByText(/No direct statements/)).toBeDefined();
+    expect(p.onSaveSource).not.toHaveBeenCalled();
+  });
+
   it("loads once per scope, retries explicitly, and suppresses mismatched branch content", async () => {
     const p = props({ selectedIri: layoutNs + "first", sourceContent: "", isSourceReady: false, sourceFilePath: "ontology.ttl" });
     const { rerender } = mount(p);
