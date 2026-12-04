@@ -20,5 +20,5 @@ export function changeId(
     hash ^= BigInt(byte);
     hash = (hash * prime) & mask;
   }
-  return `chg_${hash.toString(16).padStart(16, "0")}`;
+  return hash.toString(16).padStart(32, "0");
 }

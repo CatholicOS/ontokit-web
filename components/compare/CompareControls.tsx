@@ -9,6 +9,9 @@ import {
   COMPARE_ENTITY_TYPES,
   COMPARE_ORIGINS,
   MAX_INSTRUCTION_LENGTH,
+  MAX_DECISION_BATCH,
+  MAX_APPLY_TITLE_LENGTH,
+  type ComparePullRequestResult,
   type CompareChangeType,
   type CompareFilters,
   type CompareSummary,
@@ -119,7 +122,7 @@ export function CompareDigest({
     .sort(([, left], [, right]) => (right ?? 0) - (left ?? 0)) as Array<[CompareChangeType, number]>;
   const languages = Object.entries(summary.by_language).sort(([, left], [, right]) => right - left);
   const active = Object.values(filters).some((values) => values.length > 0);
-  const decisionCounts: Record<string, number> = summary.by_decision as unknown as Record<string, number>;
+  const decisionCounts = summary.by_decision;
 
   return (
     <section aria-labelledby="compare-digest-heading" className="space-y-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900 sm:p-5">
@@ -168,20 +171,21 @@ export function CompareDigest({
 }
 
 export function ReviewProgress({ counts }: { counts: DecisionCounts }) {
-  const total = counts.accepted + counts.rejected + counts.undecided;
+  const { accepted = 0, rejected = 0, pending = 0, undecided = 0 } = counts;
+  const total = accepted + rejected + pending + undecided;
   const percent = (value: number) => (total ? (value / total) * 100 : 0);
   return (
     <div className="min-w-0 flex-1 space-y-1.5">
       <p className="text-sm text-slate-900 dark:text-white" data-testid="review-count">
-        <span className="font-semibold">{counts.accepted.toLocaleString("en-US")} accepted</span>
+        <span className="font-semibold">{accepted.toLocaleString("en-US")} accepted</span>
         <span className="text-slate-500 dark:text-slate-400"> · </span>
-        <span className="font-semibold">{counts.rejected.toLocaleString("en-US")} rejected</span>
+        <span className="font-semibold">{rejected.toLocaleString("en-US")} rejected</span>
         <span className="text-slate-500 dark:text-slate-400"> · </span>
-        {counts.undecided.toLocaleString("en-US")} undecided of {total.toLocaleString("en-US")}
+        {(undecided + pending).toLocaleString("en-US")} undecided of {total.toLocaleString("en-US")}
       </p>
       <div aria-hidden="true" className="flex h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
-        <div className="bg-emerald-600" style={{ width: `${percent(counts.accepted)}%` }} />
-        <div className="bg-slate-500" style={{ width: `${percent(counts.rejected)}%` }} />
+        <div className="bg-emerald-600" style={{ width: `${percent(accepted)}%` }} />
+        <div className="bg-slate-500" style={{ width: `${percent(rejected)}%` }} />
       </div>
     </div>
   );
@@ -201,8 +205,8 @@ export function BulkActions({
     const verb = confirming === "accepted" ? "Accept" : confirming === "rejected" ? "Reject" : "Clear decisions on";
     return (
       <div role="group" aria-label="Confirm bulk decision" className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100">
-        <span>{verb} {what}? You can undo this.</span>
-        <Button type="button" size="sm" autoFocus onClick={() => { onBulk(confirming); setConfirming(undefined); }}>
+        <span>{verb} {what}? This replaces existing marks and edits. {matching > MAX_DECISION_BATCH && "This batch is too large to undo in one request."}</span>
+        <Button type="button" size="sm" autoFocus disabled={disabled || matching === 0} onClick={() => { onBulk(confirming); setConfirming(undefined); }}>
           {verb} {countLabel(matching, "change")}
         </Button>
         <Button type="button" size="sm" variant="outline" onClick={() => setConfirming(undefined)}>Cancel</Button>
@@ -299,7 +303,7 @@ export function CreatePullRequest({
   accepted: number;
   head: string;
   busy: boolean;
-  result: { pr_number: number; accepted_count: number } | undefined;
+  result: ComparePullRequestResult | undefined;
   error: string | undefined;
   onCreate: (title: string) => void;
 }) {
@@ -310,12 +314,12 @@ export function CreatePullRequest({
     return (
       <p role="status" className="flex flex-wrap items-center gap-2 text-sm text-emerald-900 dark:text-emerald-200">
         <GitPullRequest aria-hidden="true" className="h-4 w-4" />
-        Pull request #{result.pr_number} holds {countLabel(result.accepted_count, "accepted change")}.
+        Pull request #{result.pull_request_number} holds {countLabel(result.applied, "accepted change")}.
         <Link
-          href={`/projects/${encodeURIComponent(projectId)}/pull-requests/${result.pr_number}`}
+          href={`/projects/${encodeURIComponent(projectId)}/pull-requests/${result.pull_request_number}`}
           className="font-medium underline underline-offset-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500"
         >
-          Open pull request #{result.pr_number}
+          Open pull request #{result.pull_request_number}
         </Link>
       </p>
     );
@@ -339,7 +343,7 @@ export function CreatePullRequest({
           id={id}
           value={title}
           autoFocus
-          maxLength={200}
+          maxLength={MAX_APPLY_TITLE_LENGTH}
           onChange={(event) => setTitle(event.target.value)}
           className="h-9 w-full rounded-md border border-slate-300 bg-white px-2 text-sm text-slate-900 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-slate-600 dark:bg-slate-950 dark:text-slate-100"
         />
@@ -349,7 +353,7 @@ export function CreatePullRequest({
       </Button>
       <Button type="button" size="sm" variant="outline" onClick={() => setOpen(false)} className="h-9">Cancel</Button>
       {error && <p role="alert" className="w-full text-sm font-medium text-red-700 dark:text-red-400">{error}</p>}
-      <p className="w-full text-xs text-slate-600 dark:text-slate-400">Rejected and undecided changes stay out of the pull request.</p>
+      <p className="w-full text-xs text-slate-600 dark:text-slate-400">Rejected, pending, and undecided changes stay out of the pull request.</p>
     </form>
   );
 }

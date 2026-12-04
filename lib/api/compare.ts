@@ -1,13 +1,5 @@
 import { api } from "./client";
 
-/**
- * Entity-level compare between two refs, plus per-change review decisions.
- *
- * The API session owns the contract; this client follows the shape recorded in
- * docs/api/compare-review-contract.md. Extensions the web units need (decision
- * fields, matching_count, the decision endpoints) are proposals listed there.
- */
-
 export const COMPARE_CHANGE_TYPES = [
   "entity_added",
   "entity_removed",
@@ -24,6 +16,8 @@ export const COMPARE_CHANGE_TYPES = [
   "parent_removed",
   "edge_added",
   "edge_removed",
+  "axiom_added",
+  "axiom_removed",
 ] as const;
 export type CompareChangeType = (typeof COMPARE_CHANGE_TYPES)[number];
 
@@ -31,40 +25,50 @@ export const COMPARE_ORIGINS = ["human", "ai", "ai_edited"] as const;
 export type CompareOrigin = (typeof COMPARE_ORIGINS)[number];
 
 export const COMPARE_ENTITY_TYPES = ["class", "property", "individual"] as const;
-export type CompareEntityType = (typeof COMPARE_ENTITY_TYPES)[number];
+export type CompareEntityType = string;
 
-export const COMPARE_DECISIONS = ["accepted", "rejected", "undecided"] as const;
+export const COMPARE_DECISIONS = ["accepted", "rejected", "pending", "undecided"] as const;
 export type CompareDecisionFilter = (typeof COMPARE_DECISIONS)[number];
-export type CompareDecision = "accepted" | "rejected";
+export type CompareDecision = Exclude<CompareDecisionFilter, "undecided">;
 
 export interface CompareEntity {
   iri: string;
-  type: CompareEntityType;
-  label: string | null;
+  type: CompareEntityType | null;
+  label: string;
+}
+
+export interface CompareValue {
+  kind: "literal" | "iri" | "blank";
+  value: string;
+  language: string | null;
+  datatype: string | null;
+}
+
+export interface CompareDecisionMark {
+  decision: CompareDecision;
+  edited_value: CompareValue | null;
+  comment: string | null;
+  user_id: string | null;
+  updated_at: string | null;
+  stale: boolean;
 }
 
 export interface CompareItem {
-  /** Stable hash of entity IRI + change type + property + language + value. */
+  /** Opaque identity stable for the same base and head commits. */
   change_id: string;
   entity: CompareEntity;
   change_type: CompareChangeType;
-  property: string | null;
+  property: string;
   language: string | null;
-  before: string | null;
-  after: string | null;
+  before: CompareValue | null;
+  after: CompareValue | null;
   origin: CompareOrigin;
   batch_id: string | null;
-  /** Reviewer mark for this base/head pair; null when undecided. */
-  decision: CompareDecision | null;
-  /** Reviewer's replacement for `after`; null when unedited. */
-  edited_value: string | null;
+  depends_on: string | null;
+  decision: CompareDecisionMark | null;
 }
 
-export interface DecisionCounts {
-  accepted: number;
-  rejected: number;
-  undecided: number;
-}
+export type DecisionCounts = Partial<Record<CompareDecisionFilter, number>>;
 
 export interface CompareSummary {
   by_change_type: Partial<Record<CompareChangeType, number>>;
@@ -83,7 +87,7 @@ export interface CompareResponse {
   head_sha: string;
   summary: CompareSummary;
   /** Changes matching the active filters, across every page. */
-  matching_count: number;
+  total: number;
   items: CompareItem[];
   next_cursor: string | null;
 }
@@ -105,8 +109,9 @@ export interface CompareQuery extends CompareFilters {
 
 export interface DecisionMark {
   change_id: string;
-  decision: CompareDecision | null;
-  edited_value: string | null;
+  decision: CompareDecision;
+  edited_value?: string | null;
+  comment?: string | null;
 }
 
 export interface ComparePair {
@@ -117,21 +122,43 @@ export interface ComparePair {
 }
 
 export interface DecisionResult {
-  by_decision: DecisionCounts;
-  /** The marks as they stood before this call, for every change it altered. */
-  previous: DecisionMark[];
+  updated: number;
 }
 
-export interface BulkDecisionResult extends DecisionResult {
-  affected: number;
+export interface StoredDecision extends Omit<CompareDecisionMark, "user_id"> {
+  change_id: string;
+  user_id: string;
+  base_sha: string;
+  head_sha: string;
+  orphaned: boolean;
+}
+
+export interface DecisionListResponse extends ComparePair {
+  items: StoredDecision[];
 }
 
 export interface ComparePullRequestResult {
-  pr_number: number;
-  accepted_count: number;
   branch: string;
+  commit_sha: string;
+  applied: number;
+  pull_request_number: number;
+  pull_request_id: string;
 }
 
+export interface DraftUpload {
+  file: File;
+  name?: string;
+  base?: string;
+  model?: string;
+}
+
+export interface DraftIntakeResponse extends Omit<ComparePair, "head"> {
+  branch: string;
+  batch_id: string;
+  changes: number;
+  statements_recorded: number;
+  compare_url: string;
+}
 export interface RevisionResult {
   batch_id: string;
   head_sha: string;
@@ -148,12 +175,13 @@ export interface CompareRefs {
 export const COMPARE_PAGE_SIZE = 100;
 export const MAX_COMPARE_PAGE_SIZE = 500;
 export const MAX_REF_LENGTH = 255;
-export const MAX_LANGUAGE_FILTERS = 50;
+export const MAX_DECISION_BATCH = 500;
+export const MAX_APPLY_TITLE_LENGTH = 500;
+const MAX_FILTER_VALUES = 50;
 export const MAX_REVISION_SELECTION = 200;
 export const MAX_INSTRUCTION_LENGTH = 2000;
 export const MAX_EDITED_VALUE_LENGTH = 10_000;
-const MAX_CURSOR_LENGTH = 4096;
-const LANGUAGE_TAG = /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/;
+const MAX_CURSOR_LENGTH = 512;
 
 function includes<T extends string>(values: readonly T[], value: string): value is T {
   return (values as readonly string[]).includes(value);
@@ -161,14 +189,13 @@ function includes<T extends string>(values: readonly T[], value: string): value 
 
 export const isCompareChangeType = (value: string): value is CompareChangeType => includes(COMPARE_CHANGE_TYPES, value);
 export const isCompareOrigin = (value: string): value is CompareOrigin => includes(COMPARE_ORIGINS, value);
-export const isCompareEntityType = (value: string): value is CompareEntityType => includes(COMPARE_ENTITY_TYPES, value);
 export const isCompareDecisionFilter = (value: string): value is CompareDecisionFilter => includes(COMPARE_DECISIONS, value);
-export const isLanguageTag = (value: string) => value.length <= 35 && LANGUAGE_TAG.test(value);
+const isFilterText = (value: string) => Array.from(value).length <= 64 && !value.includes("\u0000");
 
-/** Refs travel in URLs and query strings; reject empty, oversized, or control-character values. */
+/** Refs travel in URLs and query strings; reject empty, oversized, or NUL values. */
 export function sanitizeRef(value: string | null | undefined) {
-  if (!value || value.length > MAX_REF_LENGTH) return undefined;
-  return /[\u0000-\u001f\u007f]/.test(value) ? undefined : value;
+  if (!value || Array.from(value).length > MAX_REF_LENGTH) return undefined;
+  return value.includes("\u0000") ? undefined : value;
 }
 
 function sanitizeCursor(value: string | null | undefined) {
@@ -181,9 +208,9 @@ export function normalizeCompareFilters(filters: CompareFilters): Required<Compa
     [...new Set(values ?? [])].filter(guard);
   return {
     change_type: unique(filters.change_type, isCompareChangeType),
-    language: [...new Set(filters.language ?? [])].filter(isLanguageTag).slice(0, MAX_LANGUAGE_FILTERS),
+    language: [...new Set(filters.language ?? [])].filter(isFilterText).slice(0, MAX_FILTER_VALUES),
     origin: unique(filters.origin, isCompareOrigin),
-    entity_type: unique(filters.entity_type, isCompareEntityType),
+    entity_type: [...new Set(filters.entity_type ?? [])].filter(isFilterText).slice(0, MAX_FILTER_VALUES),
     decision: unique(filters.decision, isCompareDecisionFilter),
   };
 }
@@ -217,15 +244,19 @@ function assertRefs(base: string, head: string) {
 export interface CompareBackend {
   compare(query: CompareQuery): Promise<CompareResponse>;
   setDecisions(pair: ComparePair, marks: DecisionMark[]): Promise<DecisionResult>;
-  setDecisionsByFilter(pair: ComparePair, decision: CompareDecision | null, filters: CompareFilters): Promise<BulkDecisionResult>;
-  createPullRequest(pair: ComparePair, title: string): Promise<ComparePullRequestResult>;
-  requestRevision(pair: ComparePair, changeIds: string[], instruction: string): Promise<RevisionResult>;
+  setDecisionsByFilter(pair: ComparePair, decision: CompareDecision, filters: CompareFilters, comment?: string): Promise<DecisionResult>;
+  listDecisions(pair: Pick<ComparePair, "base" | "head">): Promise<DecisionListResponse>;
+  createPullRequest(pair: ComparePair, title?: string, description?: string): Promise<ComparePullRequestResult>;
+  requestRevision?(pair: ComparePair, changeIds: string[], instruction: string): Promise<RevisionResult>;
   listRefs(): Promise<CompareRefs>;
 }
 
 export function validateMarks(marks: DecisionMark[]) {
+  if (marks.length < 1 || marks.length > MAX_DECISION_BATCH) {
+    throw new Error(`Choose between 1 and ${MAX_DECISION_BATCH} changes.`);
+  }
   for (const mark of marks) {
-    if (mark.edited_value !== null && mark.edited_value.length > MAX_EDITED_VALUE_LENGTH) {
+    if (mark.edited_value != null && Array.from(mark.edited_value).length > MAX_EDITED_VALUE_LENGTH) {
       throw new Error(`Edited values must be ${MAX_EDITED_VALUE_LENGTH.toLocaleString("en-US")} characters or fewer.`);
     }
   }
@@ -240,7 +271,7 @@ export function validateRevisionRequest(changeIds: string[], instruction: string
   return text;
 }
 
-export function compareApi(projectId: string, token?: string): CompareBackend {
+export function compareApi(projectId: string, token?: string): CompareBackend & { uploadDraft(draft: DraftUpload): Promise<DraftIntakeResponse> } {
   const headers = authHeaders(token);
   const path = projectPath(projectId);
   return {
@@ -251,19 +282,25 @@ export function compareApi(projectId: string, token?: string): CompareBackend {
         next_cursor: sanitizeCursor(response.next_cursor) ?? null,
       }));
     },
-    setDecisions: (pair, marks) => {
-      validateMarks(marks);
-      return api.put<DecisionResult>(`${path}/decisions`, { ...pair, marks }, { headers });
+    setDecisions: (pair, decisions) => {
+      validateMarks(decisions);
+      return api.put<DecisionResult>(`${path}/decisions`, { ...pair, decisions }, { headers });
     },
-    setDecisionsByFilter: (pair, decision, filters) =>
-      api.post<BulkDecisionResult>(`${path}/decisions/by-filter`, {
-        ...pair, decision, filters: normalizeCompareFilters(filters),
+    setDecisionsByFilter: (pair, decision, filters, comment) =>
+      api.post<DecisionResult>(`${path}/decisions/bulk`, {
+        ...pair, decision, filters: normalizeCompareFilters(filters), comment,
       }, { headers }),
-    createPullRequest: (pair, title) =>
-      api.post<ComparePullRequestResult>(`${path}/pull-request`, { ...pair, title: title.trim() }, { headers }),
-    requestRevision: (pair, changeIds, instruction) => {
-      const text = validateRevisionRequest(changeIds, instruction);
-      return api.post<RevisionResult>(`${path}/revisions`, { ...pair, change_ids: changeIds, instruction: text }, { headers });
+    listDecisions: ({ base, head }) =>
+      api.get<DecisionListResponse>(`${path}/decisions`, { headers, params: { base, head } }),
+    createPullRequest: (pair, title, description) =>
+      api.post<ComparePullRequestResult>(`${path}/apply`, { ...pair, title: title?.trim(), description }, { headers }),
+    uploadDraft: ({ file, name, base, model }) => {
+      const form = new FormData();
+      form.append("file", file);
+      for (const [key, value] of Object.entries({ name, base, model })) {
+        if (value !== undefined) form.append(key, value);
+      }
+      return api.upload<DraftIntakeResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/drafts`, form, { headers });
     },
     listRefs: () =>
       api.get<{ items: Array<{ name: string }>; default_branch?: string }>(

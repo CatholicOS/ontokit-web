@@ -12,6 +12,7 @@ const navigation = vi.hoisted(() => ({
   path: "/projects/project-1/compare",
   search: "",
   push: vi.fn(),
+  demo: false,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -22,6 +23,17 @@ vi.mock("next/navigation", () => ({
 }));
 vi.mock("next-auth/react", () => ({ useSession: () => ({ data: null, status: "unauthenticated" }) }));
 vi.mock("@/components/layout/header", () => ({ Header: () => <header>OntoKit</header> }));
+
+vi.mock("@/lib/hooks/useCompare", async (importOriginal) => {
+  const hooks = await importOriginal<typeof import("@/lib/hooks/useCompare")>();
+  return {
+    ...hooks,
+    useCompareBackend: (...args: Parameters<typeof hooks.useCompareBackend>) => {
+      const http = hooks.useCompareBackend(...args);
+      return navigation.demo ? backend : http;
+    },
+  };
+});
 
 let client: QueryClient;
 let backend: CompareBackend;
@@ -59,11 +71,13 @@ function stubApi() {
         decision: params.getAll("decision") as never,
       }));
     }
-    const { marks, decision, filters, title, change_ids, instruction, ...pair } = body ?? {};
-    if (path === "/compare/decisions") return toResponse(() => backend.setDecisions(pair, marks));
-    if (path === "/compare/decisions/by-filter") return toResponse(() => backend.setDecisionsByFilter(pair, decision, filters));
-    if (path === "/compare/pull-request") return toResponse(() => backend.createPullRequest(pair, title));
-    if (path === "/compare/revisions") return toResponse(() => backend.requestRevision(pair, change_ids, instruction));
+    const { decisions, decision, filters, title, ...pair } = body ?? {};
+    if (path === "/compare/decisions" && init?.method === "GET") {
+      return toResponse(() => backend.listDecisions({ base: url.searchParams.get("base")!, head: url.searchParams.get("head")! }));
+    }
+    if (path === "/compare/decisions" && init?.method === "PUT") return toResponse(() => backend.setDecisions(pair, decisions));
+    if (path === "/compare/decisions/bulk" && init?.method === "POST") return toResponse(() => backend.setDecisionsByFilter(pair, decision, filters));
+    if (path === "/compare/apply" && init?.method === "POST") return toResponse(() => backend.createPullRequest(pair, title));
     throw new Error(`Unexpected request: ${url.pathname}`);
   }));
 }
@@ -88,6 +102,7 @@ function count() {
 }
 
 beforeEach(() => {
+  navigation.demo = false;
   navigation.search = `?base=${COMPARE_DEMO_BASE}&head=${encodeURIComponent(COMPARE_DEMO_HEAD)}`;
   navigation.push.mockReset().mockImplementation((href: string) => {
     navigation.search = new URL(href, "https://example.org").search;
@@ -112,6 +127,13 @@ describe("Compare page", () => {
     expect(await screen.findByText("Choose a base and a head to compare")).toBeTruthy();
     await waitFor(() => expect((screen.getByLabelText("Base (original)") as HTMLSelectElement).value).toBe(COMPARE_DEMO_BASE));
     expect((screen.getByLabelText("Head (draft)") as HTMLSelectElement).value).toBe("");
+  });
+
+  it("shows real RDF values and omits fixture-only revision controls on a live project", async () => {
+    renderPage();
+    await loaded();
+    expect(screen.getByText("Arrendamiento")).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: /^Select for AI revision:/ })).toBeNull();
   });
 
   it("explains that a branch cannot be compared with itself", async () => {
@@ -177,16 +199,19 @@ describe("Compare page", () => {
     const field = screen.getByLabelText("Proposed value (German)");
     await user.clear(field);
     await user.type(field, "Mietvertrag über Wohnraum");
-    await user.click(screen.getByRole("button", { name: "Save edit" }));
+    await user.click(screen.getByRole("button", { name: "Save and accept" }));
 
     const row = await screen.findByRole("listitem", { name: /Label added, German, rdfs:label on Lease/ });
     await waitFor(() => expect(within(row).getByText("Mietvertrag über Wohnraum")).toBeTruthy());
     expect(within(row).getByText("AI edited")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: /^Accept:/ }).getAttribute("aria-pressed")).toBe("true");
+    expect(count()).toContain("1 accepted");
     expect(within(row).getByRole("button", { name: /Restore AI value/ })).toBeTruthy();
   });
 
   it("sends selected changes to AI and shows revisions as new proposals in their batch", async () => {
     const user = userEvent.setup();
+    navigation.demo = true;
     navigation.search += "&language=es&change_type=label_added";
     renderPage();
     await loaded();
@@ -201,6 +226,7 @@ describe("Compare page", () => {
     expect(screen.getAllByText("Batch revise-1")).toHaveLength(2);
     expect(screen.getAllByText("New")).toHaveLength(2);
     expect(screen.queryByText("Arrendamiento")).toBeNull();
+    expect(count()).toContain("0 accepted");
   });
 
   it("creates a pull request from accepted changes", async () => {
@@ -235,7 +261,7 @@ describe("Compare page", () => {
     await loaded();
     const loadedPage = await backend.compare({ base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD });
     const lease = loadedPage.items.find((item) => item.entity.label === "Lease" && item.language === "es")!;
-    await backend.requestRevision(
+    await backend.requestRevision!(
       { base: loadedPage.base, head: loadedPage.head, base_sha: loadedPage.base_sha, head_sha: loadedPage.head_sha },
       [lease.change_id], "Elsewhere",
     );

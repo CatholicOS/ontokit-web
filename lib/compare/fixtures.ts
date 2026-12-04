@@ -1,4 +1,4 @@
-import type { CompareChangeType, CompareEntityType, CompareItem, CompareOrigin } from "@/lib/api/compare";
+import type { CompareChangeType, CompareEntityType, CompareItem, CompareOrigin, CompareValue } from "@/lib/api/compare";
 import { changeId } from "./changeId";
 
 /**
@@ -55,22 +55,25 @@ interface Spec {
 
 function item(spec: Spec, batch: string | null = COMPARE_DEMO_BATCH, id?: string): CompareItem {
   const origin = spec.origin ?? "ai";
-  const property = spec.property ?? null;
+  const property = spec.property ?? (spec.change_type === "entity_added" ? "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" : "");
   const language = spec.language ?? null;
   const before = spec.before ?? null;
   const after = spec.after ?? null;
+  const kind = /^(label|definition|annotation)_/.test(spec.change_type) ? "literal" : "iri";
+  const value = (text: string | null): CompareValue | null =>
+    text === null ? null : { kind, value: text, language, datatype: null };
   return {
     change_id: id ?? changeId(spec.entity.iri, spec.change_type, property, language, after ?? before),
     entity: { ...spec.entity },
     change_type: spec.change_type,
     property,
     language,
-    before,
-    after,
+    before: value(before),
+    after: value(after),
     origin,
     batch_id: origin === "human" ? null : batch,
     decision: null,
-    edited_value: null,
+    depends_on: null,
   };
 }
 
@@ -99,7 +102,7 @@ export function buildDemoItems(): CompareItem[] {
     }
   }
   specs.push(
-    { entity: E.rentEscalation, change_type: "entity_added", after: "owl:Class" },
+    { entity: E.rentEscalation, change_type: "entity_added", after: "http://www.w3.org/2002/07/owl#Class" },
     { entity: E.rentEscalation, change_type: "label_added", property: PROPERTY.label, language: "en", after: "Rent escalation clause" },
     { entity: E.rentEscalation, change_type: "label_added", property: PROPERTY.label, language: "es", after: "Cláusula de actualización de renta" },
     { entity: E.rentEscalation, change_type: "parent_added", property: PROPERTY.subClassOf, after: E.lease.iri },
@@ -118,7 +121,11 @@ export function buildDemoItems(): CompareItem[] {
     { entity: E.sampleLease, change_type: "edge_removed", property: PROPERTY.seeAlso, before: `${NS}DraftTemplate`, origin: "human" },
     { entity: E.statute, change_type: "definition_changed", property: PROPERTY.definition, language: "en", before: "A law.", after: "A written law enacted by a legislature." },
   );
-  return specs.map((spec) => item(spec));
+  const rows = specs.map((spec) => item(spec));
+  const added = rows.find((row) => row.change_type === "entity_added")!;
+  return rows.map((row) => row !== added && row.entity.iri === added.entity.iri
+    ? { ...row, depends_on: added.change_id }
+    : row);
 }
 
 /** Better wording the mocked AI returns for a revise request, keyed by entity local name + language. */
@@ -132,7 +139,7 @@ export const DEMO_REVISIONS: Record<string, string> = {
 
 export function demoRevisionFor(current: CompareItem, round: number) {
   const local = current.entity.iri.slice(current.entity.iri.lastIndexOf("/") + 1);
-  const value = current.edited_value ?? current.after ?? "";
+  const value = current.decision?.edited_value?.value ?? current.after?.value ?? "";
   return DEMO_REVISIONS[`${local}|${current.language ?? ""}`] ?? `${value} (revision ${round})`;
 }
 
@@ -158,7 +165,7 @@ export function buildLargeItems(count = 50_000): CompareItem[] {
       language,
       after: literal ? `Concept ${number} value ${index}` : `${NS}Concept${String((number + 1) % 10_000).padStart(5, "0")}`,
       origin: index % 11 === 0 ? "human" : "ai",
-    }, "synthetic-large", `chg_large_${index.toString(16).padStart(8, "0")}`));
+    }, "synthetic-large", index.toString(16).padStart(32, "0")));
   }
   return items;
 }

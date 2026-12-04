@@ -13,9 +13,11 @@ import {
   type CompareRefs,
   type DecisionCounts,
   type DecisionMark,
+  type StoredDecision,
 } from "@/lib/api/compare";
 import { ApiError } from "@/lib/api/client";
 import { changeId } from "./changeId";
+import { isEditable } from "./format";
 import {
   COMPARE_DEMO_BASE,
   COMPARE_DEMO_HEAD,
@@ -42,12 +44,12 @@ interface Options {
 
 const CHANGE_ORDER = new Map(COMPARE_CHANGE_TYPES.map((type, index) => [type, index]));
 
-function conflict(message: string) {
-  return new ApiError(409, "Conflict", JSON.stringify({ detail: { code: "COMPARE_HEAD_MOVED", message } }));
+function apiError(status: number, detail: unknown) {
+  return new ApiError(status, "", JSON.stringify({ detail }));
 }
 
 function badRequest(message: string) {
-  return new ApiError(422, "Unprocessable Entity", JSON.stringify({ detail: message }));
+  return apiError(422, message);
 }
 
 export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = COMPARE_DEMO_HEAD, latencyMs = 0 }: Options): CompareBackend {
@@ -56,7 +58,7 @@ export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = C
       || left.entity.iri.localeCompare(right.entity.iri)
       || (CHANGE_ORDER.get(left.change_type) ?? 0) - (CHANGE_ORDER.get(right.change_type) ?? 0)
       || (left.language ?? "").localeCompare(right.language ?? ""));
-  const marks = new Map<string, { decision: DecisionMark["decision"]; edited_value: string | null }>();
+  const marks = new Map<string, StoredDecision>();
   let headRevision = 1;
   let revisionRound = 0;
   let pullRequests = 0;
@@ -71,117 +73,149 @@ export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = C
 
   function view(entry: CompareItem): CompareItem {
     const mark = marks.get(entry.change_id);
-    const edited = mark?.edited_value ?? null;
-    return {
-      ...entry,
-      decision: mark?.decision ?? null,
-      edited_value: edited,
-      origin: edited !== null && entry.origin === "ai" ? "ai_edited" : entry.origin,
-    };
+    if (!mark) return entry;
+    const { decision, edited_value, comment, user_id, updated_at, head_sha } = mark;
+    return { ...entry, decision: { decision, edited_value, comment, user_id, updated_at, stale: head_sha !== headSha() } };
   }
 
   function matches(entry: CompareItem, filters: Required<CompareFilters>) {
-    const decision = entry.decision ?? "undecided";
+    const decision = entry.decision?.decision ?? "undecided";
     return (!filters.change_type.length || filters.change_type.includes(entry.change_type))
-      && (!filters.language.length || (entry.language !== null && filters.language.includes(entry.language)))
+      && (!filters.language.length || filters.language.some((tag) => tag.toLowerCase() === entry.language))
       && (!filters.origin.length || filters.origin.includes(entry.origin))
-      && (!filters.entity_type.length || filters.entity_type.includes(entry.entity.type))
+      && (!filters.entity_type.length || (entry.entity.type !== null && filters.entity_type.includes(entry.entity.type)))
       && (!filters.decision.length || filters.decision.includes(decision));
   }
 
-  function counts(): DecisionCounts {
-    let accepted = 0;
-    let rejected = 0;
-    for (const entry of dataset) {
-      const decision = marks.get(entry.change_id)?.decision;
-      if (decision === "accepted") accepted += 1;
-      else if (decision === "rejected") rejected += 1;
-    }
-    return { accepted, rejected, undecided: dataset.length - accepted - rejected };
+  function checkRefs(refs: Pick<ComparePair, "base" | "head">) {
+    if (refs.base !== base || refs.head !== head) throw apiError(404, "Unknown base or head.");
   }
 
   function checkPair(pair: ComparePair) {
-    if (pair.base !== base || pair.head !== head) throw badRequest("Unknown base or head.");
-    if (pair.head_sha !== headSha()) throw conflict("The draft changed since you loaded it. Reload to review the latest changes.");
+    checkRefs(pair);
+    if (!baseSha.startsWith(pair.base_sha) || !headSha().startsWith(pair.head_sha)) {
+      throw apiError(409, {
+        message: "The compared refs moved; reload the comparison before deciding.",
+        base_sha: baseSha, head_sha: headSha(),
+      });
+    }
   }
 
-  function previousMark(id: string): DecisionMark {
-    const mark = marks.get(id);
-    return { change_id: id, decision: mark?.decision ?? null, edited_value: mark?.edited_value ?? null };
-  }
-
-  function apply(mark: DecisionMark) {
-    if (mark.decision === null && mark.edited_value === null) marks.delete(mark.change_id);
-    else marks.set(mark.change_id, { decision: mark.decision, edited_value: mark.edited_value });
+  function store(changes: DecisionMark[], items: Map<string, CompareItem>) {
+    const updates = new Map<string, StoredDecision>();
+    for (const change of changes) {
+      const { change_id, decision, edited_value, comment } = change;
+      const item = items.get(change_id);
+      if (!item) throw badRequest(`Unknown change ${change_id}.`);
+      if (edited_value != null && (decision !== "accepted" || !isEditable(item))) {
+        throw badRequest("Only an accepted literal change can carry an edited value.");
+      }
+      updates.set(change_id, {
+        change_id, decision,
+        edited_value: edited_value != null && item.after ? { ...item.after, value: edited_value } : null,
+        comment: comment ?? null, user_id: "demo-reviewer", updated_at: new Date().toISOString(),
+        base_sha: baseSha, head_sha: headSha(), stale: false, orphaned: false,
+      });
+    }
+    for (const [id, mark] of updates) marks.set(id, mark);
+    return { updated: updates.size };
   }
 
   return {
     compare: (query) => wait((): CompareResponse => {
-      if (query.base !== base || query.head !== head) {
-        throw new ApiError(404, "Not Found", JSON.stringify({ detail: `No compare data for ${query.base}…${query.head}.` }));
-      }
+      checkRefs(query);
       const filters = normalizeCompareFilters(query);
+      const fingerprint = JSON.stringify(Object.values(filters).map((values) => [...values].sort()));
+      const filterId = changeId(fingerprint, "axiom_added", null, null, null);
+      let offset = 0;
+      if (query.cursor) {
+        let cursor: { offset: number; base: string; head: string; filter: string };
+        try {
+          cursor = JSON.parse(atob(query.cursor));
+        } catch {
+          throw badRequest("The cursor is not valid.");
+        }
+        if (!Number.isInteger(cursor?.offset) || cursor.offset < 0) throw badRequest("The cursor is not valid.");
+        if (cursor.filter !== filterId) throw badRequest("The cursor belongs to different filters.");
+        if (cursor.base !== baseSha || cursor.head !== headSha()) {
+          throw apiError(409, "The compared refs moved since the first page; restart from the first page.");
+        }
+        offset = cursor.offset;
+      }
       const viewed = dataset.map(view);
       const matching = viewed.filter((entry) => matches(entry, filters));
-      const offset = query.cursor?.startsWith("o:") ? Number(query.cursor.slice(2)) : 0;
-      if (!Number.isInteger(offset) || offset < 0 || offset > matching.length) throw badRequest("The cursor is not valid for these filters.");
       const limit = Math.min(query.limit ?? COMPARE_PAGE_SIZE, MAX_COMPARE_PAGE_SIZE);
       const page = matching.slice(offset, offset + limit);
 
       const by_change_type: CompareResponse["summary"]["by_change_type"] = {};
       const by_language: Record<string, number> = {};
       const by_origin: CompareResponse["summary"]["by_origin"] = {};
+      const by_decision: DecisionCounts = {};
       const entities = new Set<string>();
       for (const entry of viewed) {
         by_change_type[entry.change_type] = (by_change_type[entry.change_type] ?? 0) + 1;
         if (entry.language) by_language[entry.language] = (by_language[entry.language] ?? 0) + 1;
         by_origin[entry.origin] = (by_origin[entry.origin] ?? 0) + 1;
+        const decision = entry.decision?.decision ?? "undecided";
+        by_decision[decision] = (by_decision[decision] ?? 0) + 1;
         entities.add(entry.entity.iri);
       }
       return {
         base, head, base_sha: baseSha, head_sha: headSha(),
         summary: {
           by_change_type, by_language, by_origin,
-          by_decision: counts(),
+          by_decision,
           entities_changed: entities.size,
           total_changes: viewed.length,
         },
-        matching_count: matching.length,
+        total: matching.length,
         items: page,
-        next_cursor: offset + limit < matching.length ? `o:${offset + limit}` : null,
+        next_cursor: offset + limit < matching.length ? btoa(JSON.stringify({ offset: offset + limit, base: baseSha, head: headSha(), filter: filterId })) : null,
       };
     }),
 
-    setDecisions: (pair, nextMarks) => wait(() => {
+    setDecisions: (pair, decisions) => wait(() => {
       checkPair(pair);
-      validateMarks(nextMarks);
-      const known = new Set(dataset.map((entry) => entry.change_id));
-      const unknown = nextMarks.find((mark) => !known.has(mark.change_id));
-      if (unknown) throw badRequest(`Unknown change ${unknown.change_id}.`);
-      const previous = nextMarks.map((mark) => previousMark(mark.change_id));
-      nextMarks.forEach(apply);
-      return { by_decision: counts(), previous };
+      validateMarks(decisions);
+      return store(decisions, new Map(dataset.map((entry) => [entry.change_id, entry])));
     }),
 
-    setDecisionsByFilter: (pair, decision, filters) => wait(() => {
+    setDecisionsByFilter: (pair, decision, filters, comment) => wait(() => {
       checkPair(pair);
       const normalized = normalizeCompareFilters(filters);
-      const previous: DecisionMark[] = [];
-      for (const entry of dataset.map(view)) {
-        if (!matches(entry, normalized) || entry.decision === decision) continue;
-        previous.push(previousMark(entry.change_id));
-        apply({ change_id: entry.change_id, decision, edited_value: entry.edited_value });
-      }
-      return { by_decision: counts(), previous, affected: previous.length };
+      const matching = dataset.filter((entry) => matches(view(entry), normalized));
+      return store(matching.map(({ change_id }) => ({ change_id, decision, comment })),
+        new Map(matching.map((entry) => [entry.change_id, entry])));
     }),
 
-    createPullRequest: (pair, title) => wait(() => {
+    listDecisions: (refs) => wait(() => {
+      checkRefs(refs);
+      const ids = new Set(dataset.map(({ change_id }) => change_id));
+      return {
+        base, head, base_sha: baseSha, head_sha: headSha(),
+        items: [...marks.values()].sort((a, b) => a.change_id.localeCompare(b.change_id)).map((mark) => ({
+          ...mark, stale: mark.head_sha !== headSha(), orphaned: !ids.has(mark.change_id),
+        })),
+      };
+    }),
+
+    createPullRequest: (pair) => wait(() => {
       checkPair(pair);
-      const { accepted } = counts();
-      if (accepted === 0) throw badRequest("Accept at least one change before creating a pull request.");
-      if (!title.trim()) throw badRequest("Give the pull request a title.");
+      const accepted = dataset.filter((item) => marks.get(item.change_id)?.decision === "accepted");
+      if (!accepted.length) throw badRequest("No changes are accepted");
+      const ids = new Set(accepted.map(({ change_id }) => change_id));
+      const missing = [...new Set(accepted.flatMap(({ depends_on }) => depends_on && !ids.has(depends_on) ? [depends_on] : []))].sort();
+      if (missing.length) throw apiError(422, {
+        message: "Accept the new entities these changes need, or reject the changes.",
+        missing_entity_changes: missing,
+      });
       pullRequests += 1;
-      return { pr_number: 40 + pullRequests, accepted_count: accepted, branch: `review/${head.replaceAll("/", "-")}-${pullRequests}` };
+      return {
+        pull_request_number: 40 + pullRequests, applied: accepted.length,
+        branch: `review/${head.replaceAll("/", "-")}-${pullRequests}`,
+        commit_sha: pullRequests.toString(16).padStart(40, "c"),
+        pull_request_id: `00000000-0000-4000-8000-${pullRequests.toString(16).padStart(12, "0")}`,
+      };
     }),
 
     requestRevision: (pair, changeIds, instruction) => wait(() => {
@@ -190,7 +224,7 @@ export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = C
       const selected = new Set(changeIds);
       const targets = dataset.filter((entry) => selected.has(entry.change_id));
       if (targets.length !== selected.size) throw badRequest("Some selected changes no longer exist. Reload and select again.");
-      const editable = targets.filter((entry) => entry.after !== null && entry.change_type !== "entity_added");
+      const editable = targets.filter(isEditable);
       if (!editable.length) throw badRequest("The AI can only revise changes that propose a value.");
 
       revisionRound += 1;
@@ -200,16 +234,14 @@ export function createFixtureBackend({ items, base = COMPARE_DEMO_BASE, head = C
         return {
           ...entry,
           change_id: changeId(entry.entity.iri, entry.change_type, entry.property, entry.language, after),
-          after,
+          after: entry.after ? { ...entry.after, value: after } : null,
           origin: "ai" as const,
           batch_id,
           decision: null,
-          edited_value: null,
         };
       });
       const replaced = new Set(editable.map((entry) => entry.change_id));
       dataset = dataset.flatMap((entry) => replaced.has(entry.change_id) ? [revised[editable.indexOf(entry)]] : [entry]);
-      replaced.forEach((id) => marks.delete(id));
       headRevision += 1;
       return { batch_id, head_sha: headSha(), items: revised, replaced_change_ids: [...replaced] };
     }),

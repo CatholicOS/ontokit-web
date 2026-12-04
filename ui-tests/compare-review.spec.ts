@@ -92,16 +92,16 @@ test("reviews an AI-enriched draft end to end", async ({ page, baseURL }, testIn
   await page.keyboard.press("j");
   await expect(reviewCount(page)).toContainText("10 accepted");
 
-  // Edit a German label inline before accepting it.
+  // Save and accept a German label in one step.
   await page.getByRole("button", { name: "Clear filters" }).first().click();
   await page.getByRole("group", { name: "Language" }).getByRole("button", { name: /German \(de\)/ }).click();
   await page.getByRole("button", { name: "Edit proposed value: Label added, German, rdfs:label on Tenant" }).click();
   await page.getByLabel("Proposed value (German)").fill("Mieterin oder Mieter");
-  await page.getByRole("button", { name: "Save edit" }).click();
+  await page.getByRole("button", { name: "Save and accept" }).click();
   const tenant = page.getByRole("listitem", { name: /Label added, German, rdfs:label on Tenant/ });
   await expect(tenant.getByText("Mieterin oder Mieter")).toBeVisible();
   await expect(tenant.getByText("AI edited")).toBeVisible();
-  await tenant.getByRole("button", { name: /^Accept:/ }).click();
+  await expect(tenant.getByRole("button", { name: /^Accept:/ })).toHaveAttribute("aria-pressed", "true");
   await expect(reviewCount(page)).toContainText("11 accepted");
   await screenshot(page, `${prefix}-3-edited`);
 
@@ -115,9 +115,19 @@ test("reviews an AI-enriched draft end to end", async ({ page, baseURL }, testIn
   await page.getByRole("button", { name: "Show triple" }).first().click();
   await expect(page.getByText("rdfs:seeAlso").first()).toBeVisible();
 
+  // Reaffirm Spanish labels against the new head and accept the entity they depend on.
+  await page.getByRole("group", { name: "Language" }).getByRole("button", { name: /Spanish \(es\)/ }).click();
+  await page.getByRole("group", { name: "Change type" }).getByRole("button", { name: /Label added/ }).click();
+  await page.getByRole("button", { name: "Accept matching (11)" }).click();
+  await page.getByRole("button", { name: "Accept 11 changes" }).click();
+  await expect(reviewCount(page)).toContainText("12 accepted");
+  await page.getByRole("button", { name: "Clear filters" }).first().click();
+  await page.getByRole("button", { name: /^Accept: Entity added/ }).click();
+  await expect(reviewCount(page)).toContainText("13 accepted");
+
   // Build the pull request from accepted changes only.
-  await page.getByRole("button", { name: /Create pull request from accepted \(11\)/ }).click();
-  await page.getByRole("button", { name: "Create with 11 changes" }).click();
+  await page.getByRole("button", { name: /Create pull request from accepted \(13\)/ }).click();
+  await page.getByRole("button", { name: "Create with 13 changes" }).click();
   await expect(page.getByRole("link", { name: "Open pull request #41" })).toHaveAttribute("href", "/projects/compare-demo/pull-requests/41");
   await axe(page);
   await screenshot(page, `${prefix}-4-pull-request`);

@@ -22,31 +22,31 @@ describe("compareApi", () => {
       head: "ai-draft/enrichment",
       cursor: "o:100+/=",
       limit: 10_000,
-      change_type: ["label_added", "label_added", "bogus" as never, "edge_added"],
-      language: ["es", "pt-BR", "not a tag", "es"],
+      change_type: ["label_added", "label_added", "bogus" as never, "edge_added", "axiom_added"],
+      language: ["es", "pt-BR", "bad\u0000tag", "es"],
       origin: ["ai", "robot" as never],
-      entity_type: ["class"],
-      decision: ["undecided"],
+      entity_type: ["class", "object_property"],
+      decision: ["undecided", "pending"],
     });
     expect([...new URLSearchParams(query)]).toEqual([
       ["base", "main"], ["head", "ai-draft/enrichment"], ["cursor", "o:100+/="], ["limit", String(MAX_COMPARE_PAGE_SIZE)],
-      ["change_type", "label_added"], ["change_type", "edge_added"],
+      ["change_type", "label_added"], ["change_type", "edge_added"], ["change_type", "axiom_added"],
       ["language", "es"], ["language", "pt-BR"],
-      ["origin", "ai"], ["entity_type", "class"], ["decision", "undecided"],
+      ["origin", "ai"], ["entity_type", "class"], ["entity_type", "object_property"], ["decision", "undecided"], ["decision", "pending"],
     ]);
   });
 
   it("drops oversized cursors and junk filters", () => {
-    expect(new URLSearchParams(compareQueryString({ base: "a", head: "b", cursor: "x".repeat(5000) })).has("cursor")).toBe(false);
+    expect(new URLSearchParams(compareQueryString({ base: "a", head: "b", cursor: "x".repeat(513) })).has("cursor")).toBe(false);
     expect(normalizeCompareFilters({ language: Array.from({ length: 80 }, (_, i) => `x${String.fromCharCode(97 + (i % 26))}${i}`) }).language.length).toBeLessThanOrEqual(50);
   });
 
-  it("rejects empty, oversized, and control-character refs", () => {
+  it("rejects empty, oversized, and refs containing NUL", () => {
     expect(sanitizeRef("main")).toBe("main");
     expect(sanitizeRef("")).toBeUndefined();
     expect(sanitizeRef(null)).toBeUndefined();
     expect(sanitizeRef("a".repeat(256))).toBeUndefined();
-    expect(sanitizeRef("bad\nref")).toBeUndefined();
+    expect(sanitizeRef("bad\u0000ref")).toBeUndefined();
   });
 
   it("reads the compare endpoint with the bearer token and encoded project", async () => {
@@ -66,24 +66,24 @@ describe("compareApi", () => {
   });
 
   it("sends per-change marks with the base and head SHAs", async () => {
-    mockOk({ by_decision: { accepted: 1, rejected: 0, undecided: 1 }, previous: [] });
+    mockOk({ updated: 1 });
     await compareApi("p").setDecisions(pair, [{ change_id: "c1", decision: "accepted", edited_value: "Contrato" }]);
     const [input, init] = mockFetch.mock.calls[0];
     expect(new URL(input).pathname).toBe("/api/v1/projects/p/compare/decisions");
     expect(init.method).toBe("PUT");
-    expect(JSON.parse(init.body)).toEqual({ ...pair, marks: [{ change_id: "c1", decision: "accepted", edited_value: "Contrato" }] });
+    expect(JSON.parse(init.body)).toEqual({ ...pair, decisions: [{ change_id: "c1", decision: "accepted", edited_value: "Contrato" }] });
   });
 
   it("rejects an edited value over the limit before calling the API", () => {
-    expect(() => compareApi("p").setDecisions(pair, [{ change_id: "c1", decision: null, edited_value: "x".repeat(10_001) }])).toThrow("10,000 characters");
+    expect(() => compareApi("p").setDecisions(pair, [{ change_id: "c1", decision: "accepted", edited_value: "x".repeat(10_001) }])).toThrow("10,000 characters");
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it("sends bulk decisions as a normalized filter, not a list of IDs", async () => {
-    mockOk({ by_decision: { accepted: 3, rejected: 0, undecided: 0 }, previous: [], affected: 3 });
+    mockOk({ updated: 3 });
     await compareApi("p").setDecisionsByFilter(pair, "accepted", { language: ["es"], change_type: ["label_added"], origin: ["nope" as never] });
     const [input, init] = mockFetch.mock.calls[0];
-    expect(new URL(input).pathname).toBe("/api/v1/projects/p/compare/decisions/by-filter");
+    expect(new URL(input).pathname).toBe("/api/v1/projects/p/compare/decisions/bulk");
     expect(JSON.parse(init.body)).toEqual({
       ...pair,
       decision: "accepted",
@@ -91,15 +91,35 @@ describe("compareApi", () => {
     });
   });
 
-  it("creates the pull request and requests revisions through the compare routes", async () => {
-    mockOk({ pr_number: 7, accepted_count: 2, branch: "review/x" });
-    mockOk({ batch_id: "revise-1", head_sha: "c".repeat(40), items: [], replaced_change_ids: [] });
+  it("uses apply and returns the real pull request payload without advertising a live AI revision route", async () => {
+    const result = { branch: "review/x", commit_sha: "c".repeat(40), applied: 2, pull_request_number: 7, pull_request_id: "pr-id" };
+    mockOk(result);
     const client = compareApi("p");
-    await client.createPullRequest(pair, "  Apply reviewed changes  ");
-    await client.requestRevision(pair, ["c1"], "  Use the full term.  ");
-    expect(JSON.parse(mockFetch.mock.calls[0][1].body).title).toBe("Apply reviewed changes");
-    expect(new URL(mockFetch.mock.calls[1][0]).pathname).toBe("/api/v1/projects/p/compare/revisions");
-    expect(JSON.parse(mockFetch.mock.calls[1][1].body)).toMatchObject({ change_ids: ["c1"], instruction: "Use the full term." });
+    expect(await client.createPullRequest(pair, "  Apply reviewed changes  ")).toEqual(result);
+    const [input, init] = mockFetch.mock.calls[0];
+    expect(new URL(input).pathname).toBe("/api/v1/projects/p/compare/apply");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({ ...pair, title: "Apply reviewed changes" });
+    expect(client.requestRevision).toBeUndefined();
+  });
+
+  it("lists stored decisions by ref and uploads draft intake as multipart form data", async () => {
+    const decisions = { ...pair, items: [{ change_id: "c1", decision: "accepted", stale: true, orphaned: false }] };
+    const draft = { branch: "draft/upload-123", base: "main", base_sha: pair.base_sha, head_sha: pair.head_sha, batch_id: "123", changes: 2, statements_recorded: 2, compare_url: "/api/v1/projects/p/compare?base=main&head=draft%2Fupload-123" };
+    mockOk(decisions);
+    mockOk(draft);
+    const client = compareApi("p", "test-bearer");
+    expect(await client.listDecisions({ base: pair.base, head: pair.head })).toEqual(decisions);
+    const file = new File(["# demo"], "draft.ttl");
+    expect(await client.uploadDraft({ file, name: "Upload", base: "main", model: "test-model" })).toEqual(draft);
+    const [read, write] = mockFetch.mock.calls;
+    expect(new URL(read[0]).pathname).toBe("/api/v1/projects/p/compare/decisions");
+    expect(Object.fromEntries(new URL(read[0]).searchParams)).toEqual({ base: pair.base, head: pair.head });
+    expect(new URL(write[0]).pathname).toBe("/api/v1/projects/p/drafts");
+    expect(write[1].method).toBe("POST");
+    expect(new Headers(write[1].headers).get("Authorization")).toBe("Bearer test-bearer");
+    expect(new Headers(write[1].headers).has("Content-Type")).toBe(false);
+    expect(Object.fromEntries(write[1].body)).toEqual({ file, name: "Upload", base: "main", model: "test-model" });
   });
 
   it("validates revision requests", () => {
@@ -115,7 +135,10 @@ describe("compareApi", () => {
   });
 
   it("surfaces API failures as ApiError", async () => {
-    mockError(409, "Conflict", JSON.stringify({ detail: { code: "COMPARE_HEAD_MOVED", message: "moved" } }));
-    await expect(compareApi("p").setDecisions(pair, [])).rejects.toBeInstanceOf(ApiError);
+    const detail = { message: "The compared refs moved", base_sha: "b".repeat(40), head_sha: "c".repeat(40) };
+    mockError(409, "Conflict", JSON.stringify({ detail }));
+    const request = compareApi("p").setDecisions(pair, [{ change_id: "c1", decision: "pending" }]);
+    await expect(request).rejects.toBeInstanceOf(ApiError);
+    await expect(request).rejects.toMatchObject({ status: 409, detail });
   });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -19,6 +20,7 @@ import {
 } from "@/components/compare/CompareControls";
 import {
   COMPARE_PAGE_SIZE,
+  MAX_DECISION_BATCH,
   normalizeCompareFilters,
   sanitizeRef,
   type CompareDecision,
@@ -30,12 +32,21 @@ import {
 } from "@/lib/api/compare";
 import { ApiError, getApiErrorMessage } from "@/lib/api/client";
 import { canRevise, changeSummary, countLabel, describeFilters, isEditable, shortIri } from "@/lib/compare/format";
-import { isHeadMovedError, useApplyMarks, useCompare, useCompareBackend, useCompareRefs } from "@/lib/hooks/useCompare";
+import { compareKey, isHeadMovedError, useCompare, useCompareBackend, useCompareRefs } from "@/lib/hooks/useCompare";
 import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
 
 const FILTER_KEYS = ["change_type", "language", "origin", "entity_type", "decision"] as const;
 
 interface UndoEntry { label: string; marks: DecisionMark[] }
+
+function recoverMark(item: CompareItem): DecisionMark {
+  return {
+    change_id: item.change_id,
+    decision: item.decision?.decision ?? "pending",
+    edited_value: item.decision?.edited_value?.value ?? null,
+    comment: item.decision?.comment ?? null,
+  };
+}
 
 function groupByEntity(items: CompareItem[]) {
   const groups: Array<{ iri: string; items: CompareItem[] }> = [];
@@ -60,7 +71,8 @@ export default function ComparePage() {
   const projectHomeHref = useProjectHomeHref(id);
   const backend = useCompareBackend(id, session?.accessToken);
   const refsQuery = useCompareRefs(id, backend);
-  const applyMarks = useApplyMarks(id);
+  const queryClient = useQueryClient();
+  const revisionAvailable = backend.requestRevision !== undefined;
 
   const urlBase = sanitizeRef(searchParams.get("base"));
   const urlHead = sanitizeRef(searchParams.get("head"));
@@ -149,11 +161,13 @@ export default function ComparePage() {
   }, []);
 
   async function run<T>(action: () => Promise<T>, fallback: string) {
-    if (!pair || busy) return undefined;
+    if (!pair || busy || headMoved || compare.isPlaceholderData) return undefined;
     setBusy(true);
     setActionError(undefined);
     try {
-      return await action();
+      const result = await action();
+      await queryClient.invalidateQueries({ queryKey: [...compareKey(id), "diff"] });
+      return result;
     } catch (error) {
       handleError(error, fallback);
       return undefined;
@@ -163,36 +177,45 @@ export default function ComparePage() {
   }
 
   async function decide(item: CompareItem, decision: CompareDecision | null) {
-    const mark = { change_id: item.change_id, decision, edited_value: item.edited_value };
+    const previous = recoverMark(item);
+    const mark = { ...previous, decision: decision ?? "pending", edited_value: decision === "accepted" ? previous.edited_value : null } as const;
     const result = await run(() => backend.setDecisions(pair!, [mark]), "Could not save the decision.");
     if (!result) return;
-    applyMarks([mark], result.by_decision);
     const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decision on";
     const label = `${verb.toLowerCase()} ${changeSummary(item)}`;
-    setUndoStack((entries) => [...entries.slice(-49), { label, marks: result.previous }]);
+    setUndoStack((entries) => [...entries.slice(-49), { label, marks: [previous] }]);
     setAnnouncement(`${verb}: ${changeSummary(item)}.`);
   }
 
   async function saveEdit(item: CompareItem, value: string | null) {
-    const mark = { change_id: item.change_id, decision: item.decision, edited_value: value };
+    const previous = recoverMark(item);
+    const mark = { ...previous, decision: "accepted", edited_value: value } as const;
     const result = await run(() => backend.setDecisions(pair!, [mark]), "Could not save the edit.");
     if (!result) return;
-    applyMarks([mark], result.by_decision);
     setEditing(undefined);
     const label = value === null ? `restored AI value on ${changeSummary(item)}` : `edited ${changeSummary(item)}`;
-    setUndoStack((entries) => [...entries.slice(-49), { label, marks: result.previous }]);
-    setAnnouncement(value === null ? `Restored the AI value: ${changeSummary(item)}.` : `Saved your edit: ${changeSummary(item)}. Origin is now AI edited.`);
+    setUndoStack((entries) => [...entries.slice(-49), { label, marks: [previous] }]);
+    setAnnouncement(value === null ? `Restored the AI value: ${changeSummary(item)}.` : `Saved your edit: ${changeSummary(item)}. Accepted your replacement.`);
     rowRefs.current[items.indexOf(item)]?.focus();
   }
 
   async function bulk(decision: CompareDecision | null) {
-    const result = await run(() => backend.setDecisionsByFilter(pair!, decision, filters), "Could not apply the bulk decision.");
-    if (!result) return;
-    applyMarks(result.previous.map((mark) => ({ ...mark, decision })), result.by_decision);
+    const result = await run(async () => {
+      let marks: DecisionMark[] = [];
+      if (data!.total <= MAX_DECISION_BATCH) {
+        const snapshot = await backend.compare({ ...filters, base: pair!.base, head: pair!.head, limit: MAX_DECISION_BATCH });
+        if (snapshot.base_sha === pair!.base_sha && snapshot.head_sha === pair!.head_sha && !snapshot.next_cursor) {
+          marks = snapshot.items.map(recoverMark);
+        }
+      }
+      const response = await backend.setDecisionsByFilter(pair!, decision ?? "pending", filters);
+      return { ...response, marks };
+    }, "Could not apply the bulk decision.");
+    if (!result || !result.updated) return;
     const verb = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : "Cleared decisions on";
-    const label = `${verb.toLowerCase()} ${countLabel(result.affected, "change")}${scope ? ` (${scope})` : ""}`;
-    if (result.affected) setUndoStack((entries) => [...entries.slice(-49), { label, marks: result.previous }]);
-    setAnnouncement(`${verb} ${countLabel(result.affected, "change")}.`);
+    const label = `${verb.toLowerCase()} ${countLabel(result.updated, "change")}${scope ? ` (${scope})` : ""}`;
+    setUndoStack((entries) => result.marks.length === result.updated ? [...entries.slice(-49), { label, marks: result.marks }] : []);
+    setAnnouncement(`${verb} ${countLabel(result.updated, "change")}.`);
   }
 
   async function undo() {
@@ -200,14 +223,13 @@ export default function ComparePage() {
     if (!entry) return;
     const result = await run(() => backend.setDecisions(pair!, entry.marks), "Could not undo.");
     if (!result) return;
-    applyMarks(entry.marks, result.by_decision);
     setUndoStack((entries) => entries.slice(0, -1));
     setAnnouncement(`Undid: ${entry.label}.`);
   }
 
   async function revise(instruction: string) {
     setReviseError(undefined);
-    if (!pair || busy) return false;
+    if (!pair || busy || headMoved || compare.isPlaceholderData || !backend.requestRevision) return false;
     setBusy(true);
     try {
       const result = await backend.requestRevision(pair, [...selected], instruction);
@@ -228,12 +250,12 @@ export default function ComparePage() {
 
   async function createPullRequest(title: string) {
     setPrError(undefined);
-    if (!pair || busy) return;
+    if (!pair || busy || headMoved || compare.isPlaceholderData) return;
     setBusy(true);
     try {
       const result = await backend.createPullRequest(pair, title);
       setPrResult(result);
-      setAnnouncement(`Created pull request #${result.pr_number}.`);
+      setAnnouncement(`Created pull request #${result.pull_request_number}.`);
     } catch (error) {
       if (isHeadMovedError(error)) handleError(error, "");
       else setPrError(getApiErrorMessage(error, "Could not create the pull request."));
@@ -250,7 +272,7 @@ export default function ComparePage() {
   }
 
   function toggleSelect(item: CompareItem) {
-    if (!canRevise(item)) return;
+    if (!revisionAvailable || !canRevise(item)) return;
     setSelected((current) => {
       const next = new Set(current);
       if (next.has(item.change_id)) next.delete(item.change_id);
@@ -274,8 +296,8 @@ export default function ComparePage() {
       if (key === "Home") { focusRow(0); return true; }
       if (key === "End") { focusRow(items.length - 1); return true; }
       if (event.target !== event.currentTarget) return false;
-      if (key === "a") { void decide(item, item.decision === "accepted" ? null : "accepted"); return true; }
-      if (key === "r") { void decide(item, item.decision === "rejected" ? null : "rejected"); return true; }
+      if (key === "a") { void decide(item, item.decision?.decision === "accepted" ? null : "accepted"); return true; }
+      if (key === "r") { void decide(item, item.decision?.decision === "rejected" ? null : "rejected"); return true; }
       if (key === "e" && isEditable(item)) { setEditing(item.change_id); return true; }
       if (key === "x" || key === " ") { toggleSelect(item); return true; }
       if (key === "u") { void undo(); return true; }
@@ -384,7 +406,7 @@ export default function ComparePage() {
                 <UndoButton label={undoStack.at(-1)?.label} disabled={busy} onUndo={() => void undo()} />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <BulkActions matching={data.matching_count} scope={scope} disabled={busy || headMoved || compare.isPlaceholderData} onBulk={(decision) => void bulk(decision)} />
+                <BulkActions matching={data.total} scope={scope} disabled={busy || headMoved || compare.isPlaceholderData} onBulk={(decision) => void bulk(decision)} />
                 <CreatePullRequest
                   projectId={id}
                   accepted={counts?.accepted ?? 0}
@@ -397,13 +419,13 @@ export default function ComparePage() {
               </div>
             </section>
 
-            <RevisePanel
+            {revisionAvailable && <RevisePanel
               selectedCount={selected.size}
               busy={busy}
               error={reviseError}
               onSubmit={revise}
               onClear={() => setSelected(new Set())}
-            />
+            />}
 
             <section aria-labelledby="compare-list-heading" aria-busy={compare.isFetching} className="rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 dark:border-slate-700 sm:px-5">
@@ -411,8 +433,8 @@ export default function ComparePage() {
                   Changes by entity
                 </h2>
                 <p className="text-sm text-slate-600 dark:text-slate-400">
-                  {data.matching_count === 0 ? "No matching changes"
-                    : `${(pageStart + 1).toLocaleString("en-US")}–${(pageStart + items.length).toLocaleString("en-US")} of ${countLabel(data.matching_count, "matching change")}`}
+                  {data.total === 0 ? "No matching changes"
+                    : `${(pageStart + 1).toLocaleString("en-US")}–${(pageStart + items.length).toLocaleString("en-US")} of ${countLabel(data.total, "matching change")}`}
                 </p>
                 <button
                   type="button"
@@ -466,6 +488,7 @@ export default function ComparePage() {
                                 key={item.change_id}
                                 ref={(element) => { rowRefs.current[index] = element; }}
                                 item={item}
+                                revisionAvailable={revisionAvailable}
                                 isFresh={fresh.has(item.change_id)}
                                 isSelected={selected.has(item.change_id)}
                                 isEditing={editing === item.change_id}
@@ -500,7 +523,7 @@ export default function ComparePage() {
                     Previous
                   </Button>
                   <span className="text-sm text-slate-600 dark:text-slate-400">
-                    Page {stack.length.toLocaleString("en-US")} of {Math.max(1, Math.ceil(data.matching_count / COMPARE_PAGE_SIZE)).toLocaleString("en-US")}
+                    Page {stack.length.toLocaleString("en-US")} of {Math.max(1, Math.ceil(data.total / COMPARE_PAGE_SIZE)).toLocaleString("en-US")}
                   </span>
                   <Button
                     type="button"

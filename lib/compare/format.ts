@@ -16,11 +16,13 @@ export const CHANGE_TYPE_LABELS: Record<CompareChangeType, string> = {
   parent_removed: "Parent removed",
   edge_added: "Edge added",
   edge_removed: "Edge removed",
+  axiom_added: "Axiom added",
+  axiom_removed: "Axiom removed",
 };
 
 export const ORIGIN_FILTER_LABELS: Record<CompareOrigin, string> = { human: "Human", ai: "AI", ai_edited: "AI edited" };
 export const ENTITY_TYPE_FILTER_LABELS: Record<CompareEntityType, string> = { class: "Classes", property: "Properties", individual: "Individuals" };
-export const DECISION_FILTER_LABELS: Record<CompareDecisionFilter, string> = { undecided: "Undecided", accepted: "Accepted", rejected: "Rejected" };
+export const DECISION_FILTER_LABELS: Record<CompareDecisionFilter, string> = { undecided: "Undecided", pending: "Pending", accepted: "Accepted", rejected: "Rejected" };
 
 const PREFIXES: Array<[string, string]> = [
   ["http://www.w3.org/2000/01/rdf-schema#", "rdfs:"],
@@ -36,10 +38,6 @@ export function shortIri(iri: string) {
   }
   const split = Math.max(iri.lastIndexOf("#"), iri.lastIndexOf("/"));
   return split > 0 && split < iri.length - 1 ? iri.slice(split + 1) : iri;
-}
-
-export function isIri(value: string | null): boolean {
-  return !!value && /^https?:\/\/\S+$/.test(value);
 }
 
 const displayNames = typeof Intl !== "undefined" && "DisplayNames" in Intl
@@ -61,12 +59,12 @@ export function changeTarget(item: CompareItem) {
 
 /** Reviewers may rewrite proposed literal values; IRIs and structural changes are accept-or-reject only. */
 export function isEditable(item: CompareItem) {
-  return item.after !== null && !isIri(item.after)
-    && ["label", "definition", "annotation"].includes(changeTarget(item));
+  return item.after?.kind === "literal"
+    && /^(label|definition|annotation)_(added|changed)$/.test(item.change_type);
 }
 
 export function canRevise(item: CompareItem) {
-  return item.after !== null && item.change_type !== "entity_added";
+  return isEditable(item);
 }
 
 /** Plain-language scope for bulk actions, e.g. "Spanish, label added changes from AI". */
@@ -74,7 +72,7 @@ export function describeFilters(filters: Required<CompareFilters>) {
   const parts: string[] = [];
   if (filters.language.length) parts.push(filters.language.map(languageName).join(" or "));
   if (filters.change_type.length) parts.push(filters.change_type.map((type) => CHANGE_TYPE_LABELS[type].toLowerCase()).join(" or "));
-  if (filters.entity_type.length) parts.push(`on ${filters.entity_type.map((type) => ENTITY_TYPE_FILTER_LABELS[type].toLowerCase()).join(" or ")}`);
+  if (filters.entity_type.length) parts.push(`on ${filters.entity_type.map((type) => (ENTITY_TYPE_FILTER_LABELS[type] ?? type).toLowerCase()).join(" or ")}`);
   if (filters.origin.length) parts.push(`from ${filters.origin.map((origin) => ORIGIN_FILTER_LABELS[origin]).join(" or ")}`);
   if (filters.decision.length) parts.push(`now ${filters.decision.map((decision) => DECISION_FILTER_LABELS[decision].toLowerCase()).join(" or ")}`);
   return parts.join(", ");

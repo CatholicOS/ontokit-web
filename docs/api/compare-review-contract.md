@@ -1,71 +1,47 @@
-# Compare and review: web contract (2026-12-04)
+# Compare and review API
 
-The ontokit-api session owns this contract. The web client (`lib/api/compare.ts`) codes against the shape below. Items marked **proposed** extend the handoff sketch because the web units need them; the API session should adopt them or answer with a better shape.
+The wire contract comes from the API's `ontokit/api/routes/compare.py`,
+`ontokit/api/routes/drafts.py`, and `ontokit/schemas/compare.py`.
+Paths below are relative to `/api/v1/projects/{project_id}`. The API
+expects a project UUID. Reads use optional authentication subject to project
+access. Writes require authentication and an owner, admin, or editor role.
 
-## Read: entity-level compare
-
-`GET /api/v1/projects/{id}/compare?base=&head=&cursor=&limit=&change_type=&language=&origin=&entity_type=&decision=`
-
-- Repeat a key for several values (`language=es&language=fr`). Values within one key are OR; keys are AND.
-- `limit` defaults to 100; the web caps it at 500.
-- `decision` (**proposed**) takes `accepted`, `rejected`, or `undecided`.
-
-```json
-{
-  "base": "main",
-  "head": "ai-draft/enrichment-2026-12-04",
-  "base_sha": "…40 hex…",
-  "head_sha": "…40 hex…",
-  "summary": {
-    "by_change_type": { "label_added": 30 },
-    "by_language": { "es": 11 },
-    "by_origin": { "human": 3, "ai": 42 },
-    "by_decision": { "accepted": 0, "rejected": 0, "undecided": 45 },
-    "entities_changed": 12,
-    "total_changes": 45
-  },
-  "matching_count": 45,
-  "items": [{
-    "change_id": "chg_…",
-    "entity": { "iri": "https://…/Lease", "type": "class", "label": "Lease" },
-    "change_type": "label_added",
-    "property": "http://www.w3.org/2000/01/rdf-schema#label",
-    "language": "es",
-    "before": null,
-    "after": "Arrendamiento",
-    "origin": "ai",
-    "batch_id": "enrich-2026-12-04",
-    "decision": null,
-    "edited_value": null
-  }],
-  "next_cursor": "opaque"
-}
-```
-
-- `summary` covers the whole base…head diff and ignores the filters. `matching_count` (**proposed**) counts the filtered set across every page, which the bulk buttons and pager need.
-- `summary.by_decision`, `items[].decision`, and `items[].edited_value` (**proposed**) join the reviewer marks, so a page of 100 rows renders without a second call.
-- `origin` reads `ai_edited` when a reviewer has edited an `ai` change.
-- Items sort by entity label, then IRI, then change type, then language, so one entity's changes stay together.
-- `change_type` values: `entity_added | entity_removed | label_added | label_changed | label_removed | definition_added | definition_changed | definition_removed | annotation_added | annotation_changed | annotation_removed | parent_added | parent_removed | edge_added | edge_removed`. The sketch's `definition_*` and `annotation_*` expand to `_added`, `_changed`, and `_removed`.
-- `change_id` stays stable for the same base and head. The web treats it as opaque.
-- Errors: 404 means an unknown ref; 422 means bad filters or a bad cursor.
-
-## Write: decisions (all **proposed**; API unit 4)
-
-Every write carries the pair `{ base, head, base_sha, head_sha }`. **If `head_sha` no longer matches the head, the API answers 409** (`detail.code = "COMPARE_HEAD_MOVED"`). The page then offers a reload and keeps the saved marks.
-
-| Call | Body | Response |
+| Method and path | Request | Success |
 | --- | --- | --- |
-| `PUT …/compare/decisions` | pair + `marks: [{ change_id, decision: "accepted" \| "rejected" \| null, edited_value: string \| null }]` | `{ by_decision, previous: Mark[] }` |
-| `POST …/compare/decisions/by-filter` | pair + `decision` + `filters: { change_type[], language[], origin[], entity_type[], decision[] }` | `{ by_decision, previous: Mark[], affected }` |
-| `POST …/compare/pull-request` | pair + `title` | `{ pr_number, accepted_count, branch }` (API unit 5) |
-| `POST …/compare/revisions` | pair + `change_ids` (≤ 200) + `instruction` (≤ 2,000 chars) | `{ batch_id, head_sha, items: CompareItem[], replaced_change_ids }` |
+| `GET /compare` | Required `base` and `head` branch names or commit hashes. Repeated `change_type`, `language`, `origin`, `entity_type`, and `decision` filters. Optional opaque `cursor` (512 characters maximum) and `limit` (1–500, default 100). | Ref names and resolved SHAs, whole-comparison `summary`, filtered `total`, current `items`, nullable `next_cursor`. |
+| `GET /compare/decisions` | `base` and `head` query parameters. | Ref names and resolved SHAs, with all stored marks and their `stale` and `orphaned` flags. |
+| `PUT /compare/decisions` | Ref names and SHAs, and `decisions` with 1–500 entries. An entry has a lowercase hexadecimal `change_id`, `decision`, optional text `edited_value`, and optional `comment`. | `{ updated }`. |
+| `POST /compare/decisions/bulk` | Ref names and SHAs, `filters`, `decision`, optional `comment`. | `{ updated }`. Replaces each matching mark, including any edit or comment. |
+| `POST /compare/apply` | Ref names and SHAs, optional `title` (500 characters maximum) and `description` (20,000 maximum). | 201 with `branch`, `commit_sha`, `applied`, `pull_request_number`, and `pull_request_id`. Creates the PR into the base branch. |
+| `POST /drafts` | Multipart `file`, optional `name`, `base`, and `model`. The base defaults to the project's default branch. | 201 with `branch`, `base`, `base_sha`, `head_sha`, `batch_id`, `changes`, `statements_recorded`, and API-relative `compare_url`. |
 
-- `previous` returns each altered mark as it stood before the call. Undo replays it through `PUT …/decisions`, so the API needs no undo endpoint.
-- A mark of `{ decision: null, edited_value: null }` clears the stored mark.
-- `edited_value` holds at most 10,000 characters. Reviewers edit only literal values (labels, definitions, annotations).
-- Revisions land on the head as new AI proposals in a new batch. They replace the changes they revise and start undecided. Nothing applies until a reviewer accepts it.
+Compare values contain `kind` (`literal`, `iri`, or `blank`), `value`,
+nullable `language`, and nullable `datatype`. Each item has a nullable
+`before` and `after`, a predicate IRI (`property`, empty for anonymous
+axioms), an optional `depends_on` change ID serialized as null when absent,
+and a nullable nested `decision` with the mark and reviewer metadata.
+The change-type enum includes `axiom_added` and `axiom_removed`. Entity
+type is a nullable string. Language matching is case-insensitive.
 
-## Refs
+Stored decisions are `accepted`, `rejected`, or `pending` (reset).
+`undecided` is a filter for absent marks. Summary counts omit keys with
+zero matches. A literal edit must be submitted with acceptance. It retains
+the original statement origin in the response and carries the edited RDF
+literal under `decision.edited_value`.
 
-The ref pickers read `GET …/branches` (`items[].name`, `default_branch`). The base defaults to the default branch; the head stays empty until the reviewer picks one.
+A cursor belongs to the refs' resolved commits and its filters. A stale
+cursor returns 409 with a string `detail`. A write against moved refs returns
+409 with `detail.message`, `detail.base_sha`, and `detail.head_sha`.
+An apply conflict can also return 409 with a domain error string.
+Apply requires a Turtle project, a base branch, at least one accepted change,
+and acceptance of required new entities. Missing dependencies return 422
+with `detail.missing_entity_changes`. Other 422s cover invalid input and
+incompatible edits. Project access and missing refs or history can produce
+401, 403, or 404. Large comparisons or uploads can produce 413. Draft intake
+can produce 429 for the daily AI limit, and draft and apply branch creation
+can produce 503 on failure.
+
+The AI revision action is a fixture-only preview. The real API currently
+supplies AI proposals through draft intake. In the page, undo maps a previously
+unmarked item to `pending`. The API exposes neither mark deletion nor an
+atomic bulk-undo operation.
