@@ -32,7 +32,7 @@ import {
   type DecisionMark,
 } from "@/lib/api/compare";
 import { ApiError, getApiErrorMessage } from "@/lib/api/client";
-import { canRevise, changeSummary, countLabel, describeFilters, shortIri } from "@/lib/compare/format";
+import { canRevise, changeControlLabel, changeSummary, countLabel, describeFilters, shortIri } from "@/lib/compare/format";
 import { compareKey, isHeadMovedError, useCompare, useCompareBackend, useComparePermission, useCompareRefs } from "@/lib/hooks/useCompare";
 import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
 
@@ -119,6 +119,28 @@ export default function ComparePage() {
 
   const items = useMemo(() => data?.items ?? [], [data]);
   const groups = useMemo(() => groupByEntity(items), [items]);
+  const names = useMemo(() => {
+    const byLabel = new Map<string, CompareItem[]>();
+    for (const item of items) {
+      const label = changeControlLabel(item);
+      const same = byLabel.get(label);
+      if (same) same.push(item);
+      else byLabel.set(label, [item]);
+    }
+    const labels = new Map<string, string>();
+    for (const [label, entries] of byLabel) {
+      if (entries.length === 1) {
+        labels.set(entries[0].change_id, label);
+        continue;
+      }
+      entries.forEach((item, index) => {
+        const value = (item.decision?.edited_value ?? item.after ?? item.before)?.value;
+        const detail = value ? `, ${Array.from(value).slice(0, 80).join("")}` : "";
+        labels.set(item.change_id, `${label}. Change ${index + 1} of ${entries.length}${detail}`);
+      });
+    }
+    return labels;
+  }, [items]);
   const scope = describeFilters(filters);
   const hasFilters = FILTER_KEYS.some((key) => filters[key].length > 0);
 
@@ -584,6 +606,7 @@ export default function ComparePage() {
                                 key={item.change_id}
                                 ref={(element) => { rowRefs.current[index] = element; }}
                                 item={item}
+                                actionLabel={names.get(item.change_id)!}
                                 canReview={canReview}
                                 revisionAvailable={revisionAvailable}
                                 isFresh={fresh.has(item.change_id)}

@@ -448,6 +448,19 @@ describe("Compare page", () => {
     expect(count()).toContain("0 accepted");
   });
 
+  it("gives repeated values of the same property distinct decision control names", async () => {
+    const [label] = buildDemoItems();
+    backend = createFixtureBackend({ items: [
+      label,
+      { ...label, change_id: "f".repeat(32), after: { ...label.after!, value: "Acuerdo" } },
+    ] });
+    renderPage();
+    expect(await screen.findByRole("button", { name: /^Accept:.*Contract.*Contrato/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Accept:.*Contract.*Acuerdo/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Reject:.*Contract.*Contrato/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Reject:.*Contract.*Acuerdo/ })).toBeTruthy();
+  });
+
   it("isolates and reveals a long Arabic literal with its RDF language", async () => {
     const user = userEvent.setup();
     const [label] = buildDemoItems();

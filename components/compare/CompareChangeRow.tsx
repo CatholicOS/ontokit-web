@@ -69,6 +69,7 @@ function Value({ term, tone, label }: { term: CompareValue; tone: "before" | "af
 
 export interface CompareChangeRowProps {
   item: CompareItem;
+  actionLabel: string;
   isFresh: boolean;
   revisionAvailable: boolean;
   canReview: boolean;
@@ -86,7 +87,7 @@ export interface CompareChangeRowProps {
 }
 
 export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>(function CompareChangeRow({
-  item, isFresh, revisionAvailable, canReview, isSelected, isEditing, isBusy, tabIndex,
+  item, actionLabel, isFresh, revisionAvailable, canReview, isSelected, isEditing, isBusy, tabIndex,
   onFocusRow, onKeyDown, onDecide, onToggleSelect, onStartEdit, onCancelEdit, onSaveEdit,
 }, ref) {
   const mark = item.decision;
@@ -100,9 +101,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
   const displayOrigin = edited && item.origin === "ai" ? "ai_edited" : item.origin;
   const isEdge = ["edge", "parent"].includes(changeTarget(item));
   const tripleObject = (item.after ?? item.before)?.value;
-  const entityName = item.entity.label ?? shortIri(item.entity.iri);
   const languageText = item.language ? languageName(item.language) : null;
-  const rowLabel = [typeLabel, languageText, item.property ? shortIri(item.property) : null].filter(Boolean).join(", ");
   const stale = mark?.stale === true;
   const decisionText = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : decision === "pending" ? "Pending" : "Undecided";
 
@@ -116,7 +115,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
       ref={ref}
       tabIndex={tabIndex}
       data-change-id={item.change_id}
-      aria-label={`${rowLabel} on ${entityName}. ${decisionText}.${stale ? " Needs review." : ""}`}
+      aria-label={`${actionLabel}. ${decisionText}.${stale ? " Needs review." : ""}`}
       onFocus={(event) => { if (event.target === event.currentTarget) onFocusRow(); }}
       onKeyDown={(event) => {
         if (event.target === event.currentTarget && event.key === "e"
@@ -136,7 +135,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
     >
       <div className="flex items-start gap-3 sm:contents">
         {revisionAvailable ? <label className="flex h-6 items-center">
-          <span className="sr-only">Select for AI revision: {rowLabel} on {entityName}</span>
+          <span className="sr-only">Select for AI revision: {actionLabel}</span>
           <input
             type="checkbox"
             checked={isSelected}
@@ -266,7 +265,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
           size="sm"
           variant="outline"
           aria-pressed={decision === "accepted" && !stale}
-          aria-label={`Accept: ${rowLabel} on ${entityName}`}
+          aria-label={`Accept: ${actionLabel}`}
           disabled={isBusy}
           onClick={() => onDecide(decision === "accepted" && !stale ? null : "accepted")}
           className={cn(
@@ -282,7 +281,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
           size="sm"
           variant="outline"
           aria-pressed={decision === "rejected" && !stale}
-          aria-label={`Reject: ${rowLabel} on ${entityName}`}
+          aria-label={`Reject: ${actionLabel}`}
           disabled={isBusy}
           onClick={() => onDecide(decision === "rejected" && !stale ? null : "rejected")}
           className={cn(
@@ -298,7 +297,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
             type="button"
             size="sm"
             variant="ghost"
-            aria-label={`Edit proposed value: ${rowLabel} on ${entityName}`}
+            aria-label={`Edit proposed value: ${actionLabel}`}
             disabled={isBusy}
             onClick={startEdit}
             className="gap-1 text-slate-700 max-md:h-10 dark:text-slate-200"
@@ -312,7 +311,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
             type="button"
             size="sm"
             variant="ghost"
-            aria-label={`Restore AI value: ${rowLabel} on ${entityName}`}
+            aria-label={`Restore AI value: ${actionLabel}`}
             disabled={isBusy}
             onClick={() => onSaveEdit(null)}
             className="gap-1 text-slate-700 max-md:h-10 dark:text-slate-200"

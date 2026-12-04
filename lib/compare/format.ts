@@ -85,6 +85,15 @@ export function describeFilters(filters: Required<CompareFilters>) {
   return parts.join(", ");
 }
 
+export function changeControlLabel(item: CompareItem) {
+  const details = [
+    CHANGE_TYPE_LABELS[item.change_type],
+    item.language ? languageName(item.language) : null,
+    item.property ? shortIri(item.property) : null,
+  ].filter(Boolean).join(", ");
+  return `${details} on ${item.entity.label || shortIri(item.entity.iri)}`;
+}
+
 export function changeSummary(item: CompareItem) {
   const label = item.entity.label ?? shortIri(item.entity.iri);
   const language = item.language ? ` (${languageName(item.language)})` : "";
