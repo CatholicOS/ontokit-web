@@ -31,7 +31,7 @@ import {
   type DecisionMark,
 } from "@/lib/api/compare";
 import { ApiError, getApiErrorMessage } from "@/lib/api/client";
-import { canRevise, changeSummary, countLabel, describeFilters, isEditable, shortIri } from "@/lib/compare/format";
+import { canRevise, changeSummary, countLabel, describeFilters, shortIri } from "@/lib/compare/format";
 import { compareKey, isHeadMovedError, useCompare, useCompareBackend, useComparePermission, useCompareRefs } from "@/lib/hooks/useCompare";
 import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
 
@@ -56,10 +56,6 @@ function groupByEntity(items: CompareItem[]) {
     else groups.push({ iri: item.entity.iri, items: [item] });
   }
   return groups;
-}
-
-function isTypingTarget(target: EventTarget) {
-  return target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 }
 
 export default function ComparePage() {
@@ -339,17 +335,15 @@ export default function ComparePage() {
   }
 
   function onRowKeyDown(event: KeyboardEvent<HTMLLIElement>, item: CompareItem, index: number) {
-    if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
     const key = event.key;
     const handled = (() => {
       if (key === "ArrowDown" || key === "j") { focusRow(index + 1); return true; }
       if (key === "ArrowUp" || key === "k") { focusRow(index - 1); return true; }
       if (key === "Home") { focusRow(0); return true; }
       if (key === "End") { focusRow(items.length - 1); return true; }
-      if (event.target !== event.currentTarget) return false;
       if (key === "a") { void decide(item, item.decision?.decision === "accepted" && !item.decision.stale ? null : "accepted"); return true; }
       if (key === "r") { void decide(item, item.decision?.decision === "rejected" && !item.decision.stale ? null : "rejected"); return true; }
-      if (key === "e" && !actionsBlocked && isEditable(item)) { setEditing(item.change_id); return true; }
       if (key === "x" || key === " ") { toggleSelect(item); return true; }
       if (key === "u") { void undo(); return true; }
       return false;

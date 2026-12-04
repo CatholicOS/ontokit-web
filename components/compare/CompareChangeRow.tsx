@@ -101,6 +101,11 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
   const stale = mark?.stale === true;
   const decisionText = decision === "accepted" ? "Accepted" : decision === "rejected" ? "Rejected" : decision === "pending" ? "Pending" : "Undecided";
 
+  function startEdit() {
+    setDraft(edited?.value ?? item.after?.value ?? "");
+    onStartEdit();
+  }
+
   return (
     <li
       ref={ref}
@@ -108,7 +113,15 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
       data-change-id={item.change_id}
       aria-label={`${rowLabel} on ${entityName}. ${decisionText}.${stale ? " Needs review." : ""}`}
       onFocus={(event) => { if (event.target === event.currentTarget) onFocusRow(); }}
-      onKeyDown={onKeyDown}
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget && event.key === "e"
+          && !event.metaKey && !event.ctrlKey && !event.altKey && canReview && !isBusy && !isEditing && isEditable(item)) {
+          event.preventDefault();
+          startEdit();
+          return;
+        }
+        onKeyDown(event);
+      }}
       className={cn(
         "group grid gap-x-3 gap-y-2 px-4 py-3 outline-hidden sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:px-5",
         "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500 dark:focus-visible:ring-primary-400",
@@ -280,7 +293,7 @@ export const CompareChangeRow = forwardRef<HTMLLIElement, CompareChangeRowProps>
             variant="ghost"
             aria-label={`Edit proposed value: ${rowLabel} on ${entityName}`}
             disabled={isBusy}
-            onClick={() => { setDraft(edited?.value ?? item.after?.value ?? ""); onStartEdit(); }}
+            onClick={startEdit}
             className="gap-1 text-slate-700 max-md:h-10 dark:text-slate-200"
           >
             <Pencil aria-hidden="true" className="h-4 w-4" />

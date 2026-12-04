@@ -1,6 +1,6 @@
 import { TooltipProvider } from "@radix-ui/react-tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ComparePage from "@/app/projects/[id]/compare/page";
@@ -349,6 +349,37 @@ describe("Compare page", () => {
     await waitFor(() => expect(count()).toContain("1 accepted"));
     await user.keyboard("u");
     await waitFor(() => expect(count()).toContain("0 accepted"));
+  });
+
+  it("keeps row shortcuts off nested controls", async () => {
+    const user = userEvent.setup();
+    navigation.search += "&language=de";
+    renderPage();
+    await loaded();
+    const row = screen.getByRole("listitem", { name: /Label added, German, rdfs:label on Lease/ });
+    const accept = within(row).getByRole("button", { name: /^Accept:/ });
+    accept.focus();
+    await user.keyboard("{Home}j");
+    expect(document.activeElement).toBe(accept);
+  });
+
+  it("reopens a canceled keyboard edit with the saved value", async () => {
+    const user = userEvent.setup();
+    navigation.search += "&language=de";
+    renderPage();
+    await loaded();
+    const row = screen.getByRole("listitem", { name: /Label added, German, rdfs:label on Lease/ });
+    act(() => row.focus());
+    await user.keyboard("e");
+    const editor = screen.getByLabelText("Proposed value (German)");
+    expect(document.activeElement).toBe(editor);
+    await user.clear(editor);
+    await user.type(editor, "Unsaved wording");
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(row);
+    await user.keyboard("e");
+    expect(screen.getByLabelText("Proposed value (German)")).toHaveProperty("value", "Mietvertrag");
+    expect(count()).toContain("0 accepted");
   });
 
   it("warns when the draft head moved and reloads on request", async () => {
