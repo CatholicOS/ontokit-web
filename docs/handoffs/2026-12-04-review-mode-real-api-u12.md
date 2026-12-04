@@ -25,7 +25,7 @@ Real Zitadel sign-in is not part of this run.
 ## Run it
 
 1. Start PostgreSQL 17 (pgvector) and Redis 7 on free ports. In an ontokit-api checkout that holds the compare review API, set `DATABASE_URL`, `REDIS_URL`, and `GIT_REPOS_BASE_PATH`, then run `uv run alembic upgrade head`.
-2. Start the API: `CORS_ORIGINS='["http://127.0.0.1:8933"]' uv run python scripts/compare_review_smoke_server.py 8731`.
+2. Start the API: `ONTOKIT_SMOKE_AUTH_BYPASS=1 CORS_ORIGINS='["http://127.0.0.1:8933"]' uv run python scripts/compare_review_smoke_server.py 8731`. The script refuses to start without that flag, because it turns authentication off; it binds to loopback only.
 3. In this repository, with the same three variables still set:
 
    ```sh
