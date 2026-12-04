@@ -10,7 +10,7 @@ const baseURL = `http://127.0.0.1:${port}`;
 // needs no API, credentials, or network beyond the local dev server.
 export default defineConfig({
   testDir: "./ui-tests",
-  testMatch: "compare-review.spec.ts",
+  testMatch: ["compare-review.spec.ts", "review-mode.spec.ts"],
   outputDir: "test-results/compare",
   forbidOnly: true,
   workers: 1,

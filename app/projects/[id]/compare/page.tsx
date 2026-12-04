@@ -5,7 +5,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useSession } from "next-auth/react";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { AlertTriangle, ArrowLeft, GitCompare, Keyboard, RefreshCw } from "lucide-react";
+import { reviewHref } from "@/lib/review/reviewUrl";
+import { AlertTriangle, ArrowLeft, GitCompare, Keyboard, ListTree, Network, RefreshCw } from "lucide-react";
 import { Header } from "@/components/layout/header";
 import { Button } from "@/components/ui/button";
 import { CompareChangeRow } from "@/components/compare/CompareChangeRow";
@@ -290,11 +291,27 @@ export default function ComparePage() {
           Back to project
         </Link>
 
-        <div className="space-y-1">
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Compare and review</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Review each change the draft makes to the original. Accepted changes go into a pull request; rejected changes stay out.
-          </p>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="space-y-1">
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Compare and review</h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Review each change the draft makes to the original. Accepted changes go into a pull request; rejected changes stay out.
+            </p>
+          </div>
+          {base && head && (
+            <nav aria-label="Review views" className="flex gap-2">
+              {(["tree", "graph"] as const).map((view) => (
+                <Link
+                  key={view}
+                  href={reviewHref(id, { base, head, filters, view })}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 max-md:h-11 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 dark:focus-visible:ring-primary-400"
+                >
+                  {view === "tree" ? <ListTree aria-hidden="true" className="h-4 w-4" /> : <Network aria-hidden="true" className="h-4 w-4" />}
+                  {view === "tree" ? "Review in Tree" : "Review in Graph"}
+                </Link>
+              ))}
+            </nav>
+          )}
         </div>
 
         <section aria-label="Branches to compare" className="rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-700 dark:bg-slate-900 sm:p-5">
