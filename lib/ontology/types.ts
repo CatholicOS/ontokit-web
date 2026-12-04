@@ -117,6 +117,9 @@ export interface ReviewRowInfo {
   matching: number;
   /** Matching changes in this subtree with no decision yet. */
   undecided: number;
+  /** Matching changes in this subtree the reviewer accepted, and rejected. */
+  accepted?: number;
+  rejected?: number;
   selfMatching: number;
   selfUndecided: number;
   /** At least one matching change on this row came from an AI. */

@@ -3,7 +3,6 @@ import { useQueries } from "@tanstack/react-query";
 import type {
   CompareBackend,
   CompareItem,
-  CompareOrigin,
   CompareTreeKind,
   CompareTreeNode,
   CompareTreeResponse,
@@ -42,7 +41,6 @@ export interface UseReviewTreeOptions {
 const SEP = "\u001f";
 const GHOST = `${SEP}ghost`;
 const ROOT = "";
-const AI_ORIGINS: readonly CompareOrigin[] = ["ai", "ai_edited"];
 /** Cap on levels requested for the full tree's marks, so "expand all" cannot flood the API. */
 const MAX_MARK_LEVELS = 200;
 
@@ -127,6 +125,8 @@ function infoOf(node: CompareTreeNode, ai: boolean, labels: ReadonlyMap<string, 
     movedTo: node.moved_to.map(name),
     matching: node.counts.matching,
     undecided: node.counts.undecided,
+    accepted: node.counts.accepted ?? 0,
+    rejected: node.counts.rejected ?? 0,
     selfMatching: node.counts.self_matching,
     selfUndecided: node.counts.self_undecided,
     ai,
@@ -159,40 +159,27 @@ export function useReviewTree(review: ReviewTreeSource | null, { kind, selectedI
     return [...wanted];
   }, [expanded, extraParents]);
 
-  // AI marks: the same levels, narrowed to AI origins. Skipped when the origin filter already settles it.
-  const aiOrigins = useMemo(() => {
-    const chosen = filters?.origin ?? [];
-    return chosen.length ? AI_ORIGINS.filter((origin) => chosen.includes(origin)) : [...AI_ORIGINS];
-  }, [filters]);
-  const everyMatchIsAi = !!filters?.origin.length && aiOrigins.length === filters.origin.length;
-  const needsAiLevels = aiOrigins.length > 0 && !everyMatchIsAi;
-
-  const levelQuery = (parent: string, ai: boolean) => ({
+  const levelQuery = (parent: string) => ({
     // Under the "diff" prefix, so one invalidation after a write refreshes tree, detail, and graph.
-    queryKey: [...compareKey(projectId, viewer), "diff", ai ? "tree-ai" : "tree", base, head, kind, filters, parent],
-    queryFn: () => backend!.tree({
-      ...filters, ...(ai ? { origin: aiOrigins } : {}),
-      base: base!, head: head!, kind, ...(parent === ROOT ? {} : { parent }),
-    }),
-    enabled: active && viewer !== null && (!ai || needsAiLevels),
+    queryKey: [...compareKey(projectId, viewer), "diff", "tree", base, head, kind, filters, parent],
+    queryFn: () => backend!.tree({ ...filters, base: base!, head: head!, kind, ...(parent === ROOT ? {} : { parent }) }),
+    enabled: active && viewer !== null,
     staleTime: 30_000,
     retry: false,
   });
-  const results = useQueries({ queries: parents.map((parent) => levelQuery(parent, false)) });
-  const aiResults = useQueries({ queries: parents.map((parent) => levelQuery(parent, true)) });
+  const results = useQueries({ queries: parents.map((parent) => levelQuery(parent)) });
 
   const levels = new Map<string, Level>();
-  const aiIris = new Set<string>();
   const labels = new Map<string, string>();
   parents.forEach((parent, index) => {
     const { data, isPending, isError, refetch } = results[index];
     levels.set(parent, { data, isPending, isError, refetch });
     for (const node of data?.nodes ?? []) labels.set(node.iri, node.label);
-    for (const node of aiResults[index].data?.nodes ?? []) if (node.counts.self_matching > 0) aiIris.add(rowIdOf(parent, node));
   });
-  const isAi = (parent: string, node: CompareTreeNode) => (everyMatchIsAi ? node.counts.self_matching > 0 : aiIris.has(rowIdOf(parent, node)));
+  // The API counts AI proposals on each row, so the mark needs no second read.
+  const isAi = (_parent: string, node: CompareTreeNode) => (node.counts.self_ai ?? 0) > 0;
   // The data's identity stands for "something a row shows changed".
-  const dataKey = results.map((result) => result.dataUpdatedAt).join(",") + aiResults.map((result) => result.dataUpdatedAt).join(",")
+  const dataKey = results.map((result) => result.dataUpdatedAt).join(",")
     + results.map((result) => result.status).join(",");
 
   const [clickedRow, setClickedRow] = useState<string>();

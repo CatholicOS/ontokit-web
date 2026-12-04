@@ -149,14 +149,14 @@ describe("class tree in review", () => {
   it("shows only the changed branch with its count, and every class behind one switch (AE1)", async () => {
     open();
     await tree();
-    await waitFor(() => expect(rows()).toEqual(["Legal concept, 43 changes undecided in this branch"]));
+    await waitFor(() => expect(rows()).toEqual(["Legal concept, 42 changes undecided in this branch"]));
     expect(screen.queryByText("Unrelated root")).toBeNull();
 
     fireEvent.click(screen.getByRole("switch", { name: "Show every class" }));
     const all = await tree("Ontology class hierarchy");
     expect(within(all).getByText("Unrelated root")).toBeTruthy();
     // Marks stay on in the full tree, by entity.
-    expect(within(all).getByRole("treeitem", { name: "Legal concept, 43 changes undecided in this branch" })).toBeTruthy();
+    expect(within(all).getByRole("treeitem", { name: "Legal concept, 42 changes undecided in this branch" })).toBeTruthy();
     expect(within(all).getAllByRole("treeitem")).toHaveLength(2);
 
     fireEvent.click(screen.getByRole("switch", { name: "Show every class" }));
@@ -169,9 +169,9 @@ describe("class tree in review", () => {
     await expand(/^Agreement/);
     await expand(/^Contract/);
     await expand(/^Payment/);
-    const moved = await row("Security deposit, moved from Payment, AI proposal, 3 changes undecided");
+    const moved = await row("Security deposit, moved from Payment, AI proposal, 4 changes undecided");
     expect(within(moved).getByRole("img", { name: "Moved here" })).toBeTruthy();
-    const ghost = await row("Security deposit, no longer here, moved to Contract, AI proposal, 2 changes undecided");
+    const ghost = await row("Security deposit, no longer here, moved to Contract");
     expect(within(ghost).getByRole("img", { name: "Moved away" })).toBeTruthy();
     expect(within(ghost).getByText("Security deposit").className).toContain("line-through");
     const removed = await row("Late payment fee, removed in this draft, AI proposal, 1 change undecided");
@@ -218,13 +218,13 @@ describe("class tree in review", () => {
     expect(dialog.textContent).toContain("640 changes");
     fireEvent.click(within(dialog).getByRole("button", { name: "Accept 640 changes" }));
 
-    const decided = await row("Forums and Venues, all 640 changes decided in this branch");
+    const decided = await row("Forums and Venues, all 640 changes decided in this branch: 640 accepted, 0 rejected");
     expect(within(decided).queryByTestId("review-row-count")).toBeNull();
     expect(within(decided).getByTestId("review-row-decided")).toBeTruthy();
     await waitFor(() => expect(screen.getByTestId("review-progress").textContent).toContain("640 of 640 decided"));
     // Its rows, loaded only now, all read decided.
     await expand(/^Forums and Venues/);
-    expect(await row("Venue 0, changed, AI proposal, all 1 change decided")).toBeTruthy();
+    expect(await row("Venue 0, changed, AI proposal, all 1 change decided: 1 accepted, 0 rejected")).toBeTruthy();
     expect(screen.queryAllByTestId("review-row-count")).toHaveLength(0);
   }, 30_000);
 
@@ -252,12 +252,12 @@ describe("class tree in review", () => {
     open({ ...pair, filters: { language: ["ja"] } });
     expect(await screen.findByText("No changed classes match Japanese.")).toBeTruthy();
     fireEvent.click(screen.getAllByRole("button", { name: "Clear filters" }).at(-1)!);
-    expect(await row("Legal concept, 43 changes undecided in this branch")).toBeTruthy();
+    expect(await row("Legal concept, 42 changes undecided in this branch")).toBeTruthy();
   });
 
   it("shows a reader the marks and counts without branch actions", async () => {
     open(pair, { projectId: "project-1", role: "viewer" });
-    expect(await row("Legal concept, 43 changes undecided in this branch")).toBeTruthy();
+    expect(await row("Legal concept, 42 changes undecided in this branch")).toBeTruthy();
     expect(screen.queryByRole("menu")).toBeNull();
     expect(screen.queryByRole("button", { name: /Decide changes/ })).toBeNull();
   });
@@ -269,7 +269,7 @@ describe("class tree in review", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Could not load the changed classes.");
     failing = false;
     fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
-    expect(await row("Legal concept, 43 changes undecided in this branch")).toBeTruthy();
+    expect(await row("Legal concept, 42 changes undecided in this branch")).toBeTruthy();
   });
 
   it("stands the 7-day recent-changes marks down in review and brings them back after Exit", async () => {

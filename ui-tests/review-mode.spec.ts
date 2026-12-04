@@ -167,7 +167,7 @@ test("reviews in the tree: pruned branches, marks, ghosts, a branch decision, an
   // Only the changed branch shows, with its roll-up count; the 7-day switch stands down.
   const tree = page.getByRole("tree", { name: "Changed classes" });
   const row = (name: string | RegExp) => tree.getByRole("treeitem", { name });
-  await expect(row(/^Legal concept, 43 changes undecided in this branch$/)).toBeVisible();
+  await expect(row(/^Legal concept, 42 changes undecided in this branch$/)).toBeVisible();
   await expect(tree.getByRole("treeitem")).toHaveCount(1);
   await expect(page.getByRole("switch", { name: "Show recent changes" })).toHaveCount(0);
 
@@ -175,7 +175,7 @@ test("reviews in the tree: pruned branches, marks, ghosts, a branch decision, an
   await tree.focus();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowRight");
-  await expect(row(/^Payment, 3 changes undecided in this branch$/)).toBeVisible();
+  await expect(row(/^Payment, 1 change undecided in this branch$/)).toBeVisible();
   // Open every level; each loads from the review backend as its row opens.
   const closed = tree.locator('[role="treeitem"][aria-expanded="false"]');
   await expect.poll(async () => {
@@ -186,8 +186,8 @@ test("reviews in the tree: pruned branches, marks, ghosts, a branch decision, an
 
   // Marks say what changed in words, not by colour alone.
   await expect(row(/^Rent escalation clause, added, AI proposal, 5 changes undecided$/).first()).toBeVisible();
-  await expect(row(/^Security deposit, moved from Payment, AI proposal, 3 changes undecided$/)).toBeVisible();
-  await expect(row(/^Security deposit, no longer here, moved to Contract, AI proposal, 2 changes undecided$/)).toBeVisible();
+  await expect(row(/^Security deposit, moved from Payment, AI proposal, 4 changes undecided$/)).toBeVisible();
+  await expect(row(/^Security deposit, no longer here, moved to Contract$/)).toBeVisible();
   await expect(row(/^Late payment fee, removed in this draft, AI proposal, 1 change undecided$/)).toBeVisible();
   await shot("pruned");
 
@@ -201,8 +201,8 @@ test("reviews in the tree: pruned branches, marks, ghosts, a branch decision, an
   await expect(confirm).toContainText("8 changes");
   await shot("branch-confirm");
   await confirm.getByRole("button", { name: /^Accept 8 changes$/ }).click();
-  await expect(row(/^Dispute resolution, all 8 changes decided in this branch$/)).toBeVisible();
-  await expect(row(/^Legal concept, 35 changes undecided in this branch$/)).toBeVisible();
+  await expect(row(/^Dispute resolution, all 8 changes decided in this branch: 8 accepted, 0 rejected$/)).toBeVisible();
+  await expect(row(/^Legal concept, 34 changes undecided in this branch; decided so far: 8 accepted, 0 rejected$/)).toBeVisible();
   await shot("branch-decided");
 
   // A ghost reads from the base ref; the draft no longer has the class.
@@ -225,7 +225,7 @@ test("reviews in the tree: pruned branches, marks, ghosts, a branch decision, an
     await page.goto(reviewUrl());
     await expect(tree.getByRole("treeitem")).toHaveCount(1);
     await page.keyboard.press("j");
-    await expect(row(/^Contract, changed, AI proposal, 16 changes undecided in this branch$/)).toHaveAttribute("aria-selected", "true");
+    await expect(row(/^Contract, changed, AI proposal, 17 changes undecided in this branch$/)).toHaveAttribute("aria-selected", "true");
     await shot("next-opens-path");
   }
 });

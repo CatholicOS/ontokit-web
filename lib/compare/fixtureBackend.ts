@@ -358,7 +358,7 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       overrides_acceptances: request.decision === "rejected"
         ? closure.filter((entry) => holds(entry, "accepted")).map(({ change_id, entity, decision }) => ({ change_id, iri: entity.iri, current_decision: decision!.decision }))
         : [],
-      multi_parent_entities: [...multiParent].sort(),
+      multi_parent_entities: multiParent.size,
     };
   }
 
@@ -367,8 +367,7 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
     if (rejected.length && !reverse) {
       throw apiError(409, {
         code: "closure_rejected",
-        message: "These changes need added classes that were rejected. Confirm to accept those classes too.",
-        classes: rejected.map(member),
+        reverses_rejections: rejected.map(member),
       });
     }
   }
@@ -496,23 +495,56 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       const treeKind = kindParam(kind);
       if (parent !== undefined && nodes.get(parent)?.kind !== treeKind) throw apiError(404, "Unknown parent.");
       const { children } = structure();
-      const tally = new Map<string, { matching: number; undecided: number }>();
-      let unplaced = { matching: 0, undecided: 0 };
+      // A move's parent changes count as one decision unit on the class's own row; its ghost carries no counts.
+      const { moveIds } = structure();
+      const units = new Map<string, Map<string, Viewed[]>>();
+      const liveGhosts = new Set<string>();
+      const unplaced = { matching: 0, undecided: 0 };
       for (const entry of dataset.map(view).filter(matcher(normalizeCompareFilters(rest)))) {
-        const anonymous = entry.entity.type === null || !nodes.has(entry.entity.iri);
-        const count = anonymous ? unplaced : tally.get(nodeKey(entry)) ?? { matching: 0, undecided: 0 };
-        count.matching += 1;
-        if (isUndecided(entry)) count.undecided += 1;
-        if (anonymous) unplaced = count; else tally.set(nodeKey(entry), count);
+        if (entry.entity.type === null || !nodes.has(entry.entity.iri)) {
+          unplaced.matching += 1;
+          if (isUndecided(entry)) unplaced.undecided += 1;
+          continue;
+        }
+        const move = moveIds.has(entry.change_id);
+        if (move) liveGhosts.add(`${GHOST}${entry.entity.iri}`);
+        const own = units.get(entry.entity.iri) ?? new Map<string, Viewed[]>();
+        const unit = move ? "move" : entry.change_id;
+        own.set(unit, [...(own.get(unit) ?? []), entry]);
+        units.set(entry.entity.iri, own);
+      }
+      const tally = new Map<string, Record<"matching" | "undecided" | "accepted" | "rejected" | "ai", number>>();
+      for (const [key, own] of units) {
+        const count = { matching: 0, undecided: 0, accepted: 0, rejected: 0, ai: 0 };
+        for (const members of own.values()) {
+          count.matching += 1;
+          if (members.some(isUndecided)) count.undecided += 1;
+          else if (members.every((member) => holds(member, "accepted"))) count.accepted += 1;
+          else if (members.every((member) => holds(member, "rejected"))) count.rejected += 1;
+          if (members.some((member) => member.origin === "ai" || member.origin === "ai_edited")) count.ai += 1;
+        }
+        tally.set(key, count);
       }
       const listed: CompareTreeNode[] = [];
       for (const key of children.get(parent ?? `root:${treeKind}`) ?? []) {
-        const counts = { matching: 0, undecided: 0, self_matching: tally.get(key)?.matching ?? 0, self_undecided: tally.get(key)?.undecided ?? 0 };
+        const self = tally.get(key);
+        const counts = {
+          matching: 0, undecided: 0, accepted: 0, rejected: 0, ai: 0,
+          self_matching: self?.matching ?? 0, self_undecided: self?.undecided ?? 0,
+          self_accepted: self?.accepted ?? 0, self_rejected: self?.rejected ?? 0, self_ai: self?.ai ?? 0,
+        };
+        let holdsGhost = false;
         for (const inner of descendants(key)) {
-          counts.matching += tally.get(inner)?.matching ?? 0;
-          counts.undecided += tally.get(inner)?.undecided ?? 0;
+          const below = tally.get(inner);
+          holdsGhost ||= liveGhosts.has(inner);
+          if (!below) continue;
+          counts.matching += below.matching;
+          counts.undecided += below.undecided;
+          counts.accepted += below.accepted;
+          counts.rejected += below.rejected;
+          counts.ai += below.ai;
         }
-        if (!counts.matching) continue;
+        if (!counts.matching && !holdsGhost) continue;
         const iri = key.replace(GHOST, "");
         const node = nodes.get(iri)!;
         const ghost = key.startsWith(GHOST);
@@ -523,11 +555,11 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
           status,
           moved_from: status === "moved" ? structure().oldParents.get(iri) ?? [] : [],
           moved_to: ghost ? node.head ?? [] : [],
-          has_children: !ghost && [...descendants(key)].some((inner) => inner !== key && tally.has(inner)),
+          has_children: !ghost && [...descendants(key)].some((inner) => inner !== key && (tally.has(inner) || liveGhosts.has(inner))),
           counts,
         });
       }
-      return { base_sha: baseSha, head_sha: headSha(), parent: parent ?? null, nodes: listed, unplaced: parent === undefined ? unplaced : null };
+      return { base_sha: baseSha, head_sha: headSha(), parent: parent ?? null, nodes: listed, ...(parent === undefined ? { unplaced } : {}) };
     }),
 
     locate: ({ base: queryBase, head: queryHead, entity, kind }) => wait(() => {
@@ -596,8 +628,7 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       if (options?.overwrite && options.expected_count !== willOverwrite) {
         throw apiError(409, {
           code: "count_mismatch",
-          message: "The number of decisions this would replace changed. Check the new count and confirm again.",
-          current_count: willOverwrite,
+          will_overwrite: willOverwrite,
         });
       }
       guardClosure(decision, closure, options?.reverse_rejections);
@@ -667,7 +698,7 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       const entry = structure().byId.get(target);
       if (!entry) throw apiError(404, "This change no longer exists.");
       if (entry.origin === "human" || !isEditable(entry)) {
-        throw apiError(422, { code: "not_revisable", message: "The AI can only revise a value it proposed." });
+        throw apiError(422, { code: "not_revisable", message: "Only added or changed AI literals can be revised." });
       }
       revisionRound += 1;
       const replacement = replace(entry, demoRevisionFor(view(entry), revisionRound), `revise-${revisionRound}`, true);

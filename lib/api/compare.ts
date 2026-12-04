@@ -213,8 +213,8 @@ export interface DecisionPreview {
   reverses_rejections: PreviewClosureMember[];
   /** Dependents a reject would flip from accepted or edited. */
   overrides_acceptances: Array<Pick<PreviewClosureMember, "change_id" | "iri" | "current_decision">>;
-  /** IRIs of matched entities with more than one parent in the head hierarchy. */
-  multi_parent_entities: string[];
+  /** How many directly selected entities have more than one parent in the head hierarchy. */
+  multi_parent_entities: number;
 }
 
 export type CompareTreeKind = "class" | "property";
@@ -226,6 +226,14 @@ export interface CompareTreeCounts {
   undecided: number;
   self_matching: number;
   self_undecided: number;
+  /** Decision and AI counts. An older API leaves them out. */
+  accepted?: number;
+  rejected?: number;
+  /** Matching units an AI proposed or edited, whatever their decision. */
+  ai?: number;
+  self_accepted?: number;
+  self_rejected?: number;
+  self_ai?: number;
 }
 
 export interface CompareTreeNode {
@@ -254,8 +262,8 @@ export interface CompareTreeResponse {
   head_sha: string;
   parent: string | null;
   nodes: CompareTreeNode[];
-  /** Roots level only: changes on no named entity of this kind. */
-  unplaced: Pick<CompareTreeCounts, "matching" | "undecided"> | null;
+  /** Roots level only, and left out elsewhere: changes on no named entity of this kind. */
+  unplaced?: Pick<CompareTreeCounts, "matching" | "undecided"> | null;
 }
 
 export interface CompareLocateQuery {

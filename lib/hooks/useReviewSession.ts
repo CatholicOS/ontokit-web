@@ -120,6 +120,20 @@ function isOversizedPage(error: unknown) {
     && typeof error.detail === "string" && error.detail.includes("smaller page");
 }
 
+/** Sentences for coded review errors whose body carries no message of its own. */
+const CODED_ERRORS: Record<string, string> = {
+  change_superseded: "A newer AI proposal replaced this change. Reload the comparison to see it.",
+  closure_rejected: "These changes need added classes that you rejected. Confirm to accept those classes too.",
+  count_mismatch: "The number of decisions this would replace changed. Check the new count and confirm again.",
+};
+
+function reviewErrorMessage(error: unknown, fallback: string) {
+  const code = errorCode(error);
+  const detail = error instanceof ApiError ? error.detail as Record<string, unknown> | null : null;
+  if (code && CODED_ERRORS[code] && typeof detail?.message !== "string") return CODED_ERRORS[code];
+  return getApiErrorMessage(error, fallback);
+}
+
 function errorCode(error: unknown) {
   if (!(error instanceof ApiError) || !error.detail || typeof error.detail !== "object") return undefined;
   const code = (error.detail as Record<string, unknown>).code;
@@ -250,7 +264,7 @@ export function useReviewSession({
     } catch (failure) {
       if (alive()) {
         if (isHeadMovedError(failure)) adopt(failure, pair);
-        else setError(getApiErrorMessage(failure, fallback));
+        else setError(reviewErrorMessage(failure, fallback));
       }
       return undefined;
     } finally {
@@ -427,7 +441,7 @@ export function useReviewSession({
       setConfirmation(undefined);
       setBulkFailure({
         decision, options, remaining, decided: Math.max(0, preview.will_change - remaining),
-        message: getApiErrorMessage(failure, "Could not apply the bulk decision."),
+        message: reviewErrorMessage(failure, "Could not apply the bulk decision."),
       });
       await settle();
       return { status: "error" };
@@ -554,7 +568,7 @@ export function useReviewSession({
     } catch (failure) {
       if (activePair.current !== started) return undefined;
       if (isHeadMovedError(failure)) { adopt(failure, pair); return undefined; }
-      return { error: getApiErrorMessage(failure, "The AI could not revise these changes.") };
+      return { error: reviewErrorMessage(failure, "The AI could not revise these changes.") };
     } finally {
       setBusy(false);
     }

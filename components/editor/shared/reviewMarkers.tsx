@@ -1,4 +1,4 @@
-import { Check, CornerDownRight, CornerUpRight, Minus, Pencil, Plus, Sparkles, type LucideIcon } from "lucide-react";
+import { Check, CornerDownRight, CornerUpRight, Minus, Pencil, Plus, Sparkles, X, type LucideIcon } from "lucide-react";
 import type { ReviewRowInfo, ReviewRowStatus } from "@/lib/ontology/types";
 import { cn } from "@/lib/utils";
 
@@ -48,9 +48,13 @@ const changes = (count: number) => `${count.toLocaleString("en-US")} ${count ===
 
 /** What the count column says about a row, in words. */
 export function reviewCountText(info: ReviewRowInfo, hasChildren: boolean) {
-  if (info.undecided > 0) return `${changes(info.undecided)} undecided${hasChildren ? " in this branch" : ""}`;
-  if (info.matching > 0) return `All ${changes(info.matching)} decided${hasChildren ? " in this branch" : ""}`;
-  return "Decided";
+  const { accepted = 0, rejected = 0 } = info;
+  const split = accepted + rejected > 0 ? `: ${accepted.toLocaleString("en-US")} accepted, ${rejected.toLocaleString("en-US")} rejected` : "";
+  const where = hasChildren ? " in this branch" : "";
+  if (info.undecided > 0) return `${changes(info.undecided)} undecided${where}${split && `; decided so far${split}`}`;
+  if (info.matching > 0) return `All ${changes(info.matching)} decided${where}${split}`;
+  // The old place of a moved class, and a branch that only leads to one, carry no changes of their own.
+  return info.status === "moved_from" || hasChildren ? "" : "Decided";
 }
 
 /** The row's full accessible name: every mark and count a sighted reviewer sees. */
@@ -84,10 +88,24 @@ export function ReviewAiMark() {
  */
 export function ReviewCount({ info, hasChildren }: { info: ReviewRowInfo; hasChildren: boolean }) {
   const text = reviewCountText(info, hasChildren);
+  if (!text) return null;
   if (info.undecided === 0) {
+    const { accepted = 0, rejected = 0 } = info;
+    // A check says every change here is accepted; rejections show their own count beside it.
     return (
-      <span role="img" aria-label={text} title={text} data-testid="review-row-decided" className="flex h-5 w-5 shrink-0 items-center justify-center text-emerald-700 dark:text-emerald-400">
-        <Check aria-hidden="true" strokeWidth={3} className="h-3.5 w-3.5" />
+      <span role="img" aria-label={text} title={text} data-testid="review-row-decided" className="flex h-5 shrink-0 items-center justify-center gap-1 text-[11px] font-semibold leading-none tabular-nums">
+        {(accepted > 0 || rejected === 0) && (
+          <span data-testid="review-row-accepted" className="flex items-center gap-0.5 text-emerald-700 dark:text-emerald-400">
+            <Check aria-hidden="true" strokeWidth={3} className="h-3.5 w-3.5" />
+            {rejected > 0 && accepted.toLocaleString("en-US")}
+          </span>
+        )}
+        {rejected > 0 && (
+          <span data-testid="review-row-rejected" className="flex items-center gap-0.5 text-rose-700 dark:text-rose-400">
+            <X aria-hidden="true" strokeWidth={3} className="h-3.5 w-3.5" />
+            {rejected.toLocaleString("en-US")}
+          </span>
+        )}
       </span>
     );
   }

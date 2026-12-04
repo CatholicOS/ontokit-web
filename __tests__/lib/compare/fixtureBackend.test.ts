@@ -218,9 +218,9 @@ describe("fixture backend review contracts", () => {
     expect(roots.nodes.map((node) => node.label)).toEqual(["Legal concept"]);
     const level = await backend.tree({ ...refs, parent: `${NS}LegalConcept`, language: ["de"] });
     expect(level.nodes.map((node) => node.label)).toEqual(["Agreement", "Dispute resolution", "Legal source", "Party", "Property interest"]);
-    expect(level.nodes.find((node) => node.label === "Party")!.counts).toEqual({ matching: 2, undecided: 2, self_matching: 0, self_undecided: 0 });
+    expect(level.nodes.find((node) => node.label === "Party")!.counts).toEqual({ matching: 2, undecided: 2, accepted: 0, rejected: 0, ai: 2, self_matching: 0, self_undecided: 0, self_accepted: 0, self_rejected: 0, self_ai: 0 });
     expect(roots.unplaced).toEqual({ matching: 0, undecided: 0 });
-    expect(level.unplaced).toBeNull();
+    expect(level.unplaced).toBeUndefined();
     await expect(backend.tree({ ...refs, parent: `${NS}Nowhere` })).rejects.toMatchObject({ status: 404 });
   });
 
@@ -229,7 +229,8 @@ describe("fixture backend review contracts", () => {
     const { loaded } = await all(backend);
     const root = (await backend.tree(refs)).nodes[0];
     const classChanges = loaded.items.filter((item) => item.entity.type === "class").length;
-    expect(root.counts.matching).toBe(classChanges);
+    // The move's two parent changes count as one decision.
+    expect(root.counts.matching).toBe(classChanges - 1);
     const level = await backend.tree({ ...refs, parent: `${NS}LegalConcept` });
     const agreement = level.nodes.find((node) => node.label === "Agreement")!;
     const property = level.nodes.find((node) => node.label === "Property interest")!;
@@ -240,17 +241,17 @@ describe("fixture backend review contracts", () => {
     expect(property.counts.matching).toBe(lease[0].counts.matching);
   });
 
-  it("places a move on a ghost under the old parent and a removal under its base parent (AE2)", async () => {
+  it("counts a move at its new parent, leaves a zero-count ghost at the old one, and a removal under its base parent (AE2)", async () => {
     const backend = demo();
     const payment = (await backend.tree({ ...refs, parent: `${NS}Payment` })).nodes;
     expect(payment).toMatchObject([
       { label: "Late payment fee", status: "removed", counts: { matching: 1 } },
-      { label: "Security deposit", status: "moved_from", moved_to: [`${NS}Contract`], has_children: false, counts: { matching: 2, self_matching: 2 } },
+      { label: "Security deposit", status: "moved_from", moved_to: [`${NS}Contract`], has_children: false, counts: { matching: 0, self_matching: 0 } },
     ]);
     const contract = (await backend.tree({ ...refs, parent: `${NS}Contract` })).nodes;
     const moved = contract.find((node) => node.label === "Security deposit")!;
     expect(moved).toMatchObject({ status: "moved", moved_from: [`${NS}Payment`] });
-    expect(moved.counts.self_matching).toBe(3);
+    expect(moved.counts).toMatchObject({ self_matching: 4, self_undecided: 4 });
 
     const old = await backend.compare({ ...refs, subtree: `${NS}Payment` });
     expect(old.items.map((item) => item.change_type).sort()).toEqual(["entity_removed", "parent_added", "parent_removed"]);
@@ -324,7 +325,7 @@ describe("fixture backend review contracts", () => {
     const added = find(items, "Rent escalation clause", "entity_added");
     expect(preview.will_change).toBe(10);
     expect(preview.closure).toEqual([{ change_id: added.change_id, iri: added.entity.iri, label: "Rent escalation clause", current_decision: null }]);
-    expect(preview.multi_parent_entities).toEqual([`${NS}Lease`]);
+    expect(preview.multi_parent_entities).toBe(1);
     expect((await backend.compare(refs)).summary.by_decision.accepted).toBeUndefined();
     expect(await backend.setDecisionsByFilter(pair, "accepted", { language: ["de"] })).toEqual({ updated: 11, closure_applied: 1 });
     expect(await backend.createPullRequest(pair)).toMatchObject({ applied: 11 });
@@ -353,7 +354,7 @@ describe("fixture backend review contracts", () => {
     const preview = await backend.previewDecisions(pair, { decision: "accepted", change_ids: [label.change_id] });
     expect(preview.reverses_rejections).toMatchObject([{ change_id: added.change_id, current_decision: "rejected" }]);
     await expect(backend.setDecisions(pair, [{ change_id: label.change_id, decision: "accepted" }])).rejects.toMatchObject({
-      status: 409, detail: { code: "closure_rejected", classes: [{ change_id: added.change_id }] },
+      status: 409, detail: { code: "closure_rejected", reverses_rejections: [{ change_id: added.change_id }] },
     });
     expect((await backend.compare({ ...refs, decision: ["accepted"] })).total).toBe(0);
     await backend.setDecisions(pair, [{ change_id: label.change_id, decision: "accepted" }], { reverse_rejections: true });
@@ -389,7 +390,7 @@ describe("fixture backend review contracts", () => {
     const preview = await backend.previewDecisions(pair, { decision: "rejected", filters: decided, overwrite: true });
     expect(preview).toMatchObject({ will_change: 11, will_overwrite: 11 });
     await expect(backend.setDecisionsByFilter(pair, "rejected", decided, { overwrite: true, expected_count: 10 })).rejects.toMatchObject({
-      status: 409, detail: { code: "count_mismatch", current_count: 11 },
+      status: 409, detail: { code: "count_mismatch", will_overwrite: 11 },
     });
     expect((await backend.compare({ ...refs, decision: ["rejected"] })).total).toBe(1);
     expect((await backend.setDecisionsByFilter(pair, "rejected", decided, { overwrite: true, expected_count: 11 })).updated).toBe(11);

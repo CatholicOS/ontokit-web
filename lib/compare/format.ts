@@ -146,8 +146,8 @@ export function confirmationCopy(confirmation: {
   if (preview.overrides_acceptances.length) lines.push(`Replaces ${countLabel(preview.overrides_acceptances.length, "acceptance")} you already made on those changes.`);
   if (confirmation.overwrite && decision !== "pending") lines.push(`Replaces ${countLabel(preview.will_overwrite, "earlier decision")}.`);
   else if (confirmation.kind === "bulk" && decision !== "pending") lines.push("Earlier decisions and edits stay as they are.");
-  if (confirmation.filters?.subtree && preview.multi_parent_entities.length) {
-    lines.push(`${countLabel(preview.multi_parent_entities.length, "class", "classes")} here also ${preview.multi_parent_entities.length === 1 ? "sits" : "sit"} under another parent.`);
+  if (confirmation.filters?.subtree && preview.multi_parent_entities) {
+    lines.push(`${countLabel(preview.multi_parent_entities, "class", "classes")} here also ${preview.multi_parent_entities === 1 ? "sits" : "sit"} under another parent.`);
   }
   return { title: `${verb} ${countLabel(total, "change")}?`, lines, confirmLabel: `${verb} ${countLabel(total, "change")}`, total };
 }

@@ -113,8 +113,6 @@ describe("useReviewTree", () => {
       items: [
         change("DesignPatentLaw", "Design Patent Law", "parent_added", `${NS}PatentLaw`),
         change("DesignPatentLaw", "Design Patent Law", "parent_removed", `${NS}IndustrialDesign`),
-        // The move's two changes count on the ghost (KTD3); this label keeps the class listed at its new place.
-        change("DesignPatentLaw", "Design Patent Law", "label_added", "Derecho de patentes de diseño"),
       ],
     });
     backend = { ...fixture };
@@ -123,9 +121,10 @@ describe("useReviewTree", () => {
     await expand(view, "Patent Law");
     await expand(view, "Industrial Design");
     const { nodes } = view.result.current.tree;
-    expect(find(nodes, "Design Patent Law").review).toMatchObject({ status: "moved", ghost: false, movedFrom: ["Industrial Design"] });
+    // A pure move: the class lists at its new parent with the move as one decision, and the ghost counts nothing.
+    expect(find(nodes, "Design Patent Law").review).toMatchObject({ status: "moved", ghost: false, movedFrom: ["Industrial Design"], undecided: 1, ai: true });
     const ghost = find(nodes, "Design Patent Law", true);
-    expect(ghost.review).toMatchObject({ status: "moved_from", ghost: true, movedTo: ["Patent Law"], undecided: 2 });
+    expect(ghost.review).toMatchObject({ status: "moved_from", ghost: true, movedTo: ["Patent Law"], undecided: 0, matching: 0 });
     expect(ghost.rowId).not.toBe(find(nodes, "Design Patent Law").rowId);
     expect(ghost.hasChildren).toBe(false);
   });
