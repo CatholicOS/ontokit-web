@@ -74,19 +74,20 @@ describe("userSettingsApi", () => {
       const data = { items: [], total: 0 };
       mockOk(data);
 
-      const result = await userSettingsApi.searchUsers("tok", "john");
+      const result = await userSettingsApi.searchUsers("tok", "proj-1", "john");
       expect(result).toEqual(data);
 
       const [url] = mockFetch.mock.calls[0];
       expect(url).toContain("/api/v1/users/search");
       expect(url).toContain("q=john");
       expect(url).toContain("limit=10");
+      expect(url).toContain("project_id=proj-1");
     });
 
     it("passes custom limit", async () => {
       mockOk({ items: [], total: 0 });
 
-      await userSettingsApi.searchUsers("tok", "john", 25);
+      await userSettingsApi.searchUsers("tok", "proj-1", "john", 25);
 
       const [url] = mockFetch.mock.calls[0];
       expect(url).toContain("limit=25");

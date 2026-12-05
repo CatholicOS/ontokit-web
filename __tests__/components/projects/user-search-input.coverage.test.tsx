@@ -12,7 +12,7 @@ const response = (items = users) => new Response(JSON.stringify({ items, total: 
 
 function Harness({ disabled = false, token = 'coverage-token' }: { disabled?: boolean; token?: string }) {
   const [selected, setSelected] = useState("");
-  return <><output>{selected || "none"}</output><UserSearchInput value={selected} onSelect={setSelected} onClear={() => setSelected("")} token={token} disabled={disabled} /></>;
+  return <><output>{selected || "none"}</output><UserSearchInput value={selected} onSelect={setSelected} onClear={() => setSelected("")} token={token} projectId="coverage-project" disabled={disabled} /></>;
 }
 const input = () => screen.getByRole("textbox") as HTMLInputElement;
 async function search(query = "sample") {
@@ -79,6 +79,7 @@ describe("UserSearchInput through the real user settings API and client", () => 
     expect(new URL(String(url)).pathname).toBe("/api/v1/users/search");
     expect(new URL(String(url)).searchParams.get("q")).toBe("sample & alias");
     expect(new URL(String(url)).searchParams.get("limit")).toBe("10");
+    expect(new URL(String(url)).searchParams.get("project_id")).toBe("coverage-project");
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer coverage-token");
     expect(screen.getAllByRole("option")).toHaveLength(2);
   });

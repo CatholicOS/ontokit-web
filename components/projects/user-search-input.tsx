@@ -6,13 +6,18 @@ import {
   userSettingsApi,
   type UserSearchResult,
 } from "@/lib/api/userSettings";
+import { ApiError } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
+
+const MAX_QUERY_LENGTH = 100;
+const FORBIDDEN_MESSAGE = "Only project admins can search for people to add.";
 
 interface UserSearchInputProps {
   value: string;
   onSelect: (userId: string) => void;
   onClear: () => void;
   token: string;
+  projectId: string;
   disabled?: boolean;
 }
 
@@ -21,12 +26,14 @@ export function UserSearchInput({
   onSelect,
   onClear,
   token,
+  projectId,
   disabled = false,
 }: UserSearchInputProps) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<UserSearchResult[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [highlightIndex, setHighlightIndex] = useState(-1);
   const [selectedUser, setSelectedUser] = useState<UserSearchResult | null>(
     null
@@ -53,9 +60,11 @@ export function UserSearchInput({
       }
 
       setIsLoading(true);
+      setNotice(null);
       try {
         const response = await userSettingsApi.searchUsers(
           token,
+          projectId,
           searchQuery,
           10
         );
@@ -63,15 +72,18 @@ export function UserSearchInput({
         setResults(response.items);
         setIsOpen(response.items.length > 0);
         setHighlightIndex(-1);
-      } catch {
+      } catch (err) {
         if (request !== requestRef.current) return;
         setResults([]);
         setIsOpen(false);
+        if (err instanceof ApiError && err.status === 403) {
+          setNotice(FORBIDDEN_MESSAGE);
+        }
       } finally {
         if (request === requestRef.current) setIsLoading(false);
       }
     },
-    [token, disabled]
+    [token, projectId, disabled]
   );
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -81,6 +93,7 @@ export function UserSearchInput({
     setResults([]);
     setIsOpen(false);
     setIsLoading(false);
+    setNotice(null);
     setQuery(val);
 
     // Clear selection if user modifies input
@@ -111,6 +124,7 @@ export function UserSearchInput({
     setSelectedUser(null);
     setResults([]);
     setIsOpen(false);
+    setNotice(null);
     onClear();
     inputRef.current?.focus();
   };
@@ -162,8 +176,9 @@ export function UserSearchInput({
     setResults([]);
     setIsOpen(false);
     setIsLoading(false);
+    setNotice(null);
     return cancelSearch;
-  }, [token, disabled, cancelSearch]);
+  }, [token, projectId, disabled, cancelSearch]);
 
   const isSelected = !!value && !!selectedUser;
 
@@ -182,6 +197,7 @@ export function UserSearchInput({
           type="text"
           placeholder="Search by name, username, or email..."
           value={query}
+          maxLength={MAX_QUERY_LENGTH}
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
           onFocus={() => {
@@ -210,6 +226,12 @@ export function UserSearchInput({
           </button>
         )}
       </div>
+
+      {notice && (
+        <p role="status" className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+          {notice}
+        </p>
+      )}
 
       {/* Selected user badge */}
       {isSelected && selectedUser && (

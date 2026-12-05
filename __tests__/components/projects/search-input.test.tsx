@@ -3,6 +3,7 @@ import { render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UserSearchInput } from "@/components/projects/user-search-input";
 import { userSettingsApi } from "@/lib/api/userSettings";
+import { ApiError } from "@/lib/api/client";
 
 vi.mock("@/lib/api/userSettings", () => ({
   userSettingsApi: {
@@ -23,6 +24,7 @@ describe("UserSearchInput", () => {
     onSelect: vi.fn(),
     onClear: vi.fn(),
     token: "test-token",
+    projectId: "proj-1",
   };
 
   beforeEach(() => {
@@ -70,7 +72,7 @@ describe("UserSearchInput", () => {
       vi.advanceTimersByTime(400);
     });
 
-    expect(mockSearchUsers).toHaveBeenCalledWith("test-token", "ali", 10);
+    expect(mockSearchUsers).toHaveBeenCalledWith("test-token", "proj-1", "ali", 10);
   });
 
   it("shows dropdown results after search", async () => {
@@ -209,5 +211,44 @@ describe("UserSearchInput", () => {
       expect(screen.getByText("@alice")).toBeDefined();
       expect(screen.getByText("@bob")).toBeDefined();
     });
+  });
+
+  it("caps the input at 100 characters", () => {
+    render(<UserSearchInput {...defaultProps} />);
+    const input = screen.getByPlaceholderText("Search by name, username, or email...") as HTMLInputElement;
+    expect(input.maxLength).toBe(100);
+  });
+
+  it.each([404, 422])("keeps the input usable and shows no message on %i", async (status) => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mockSearchUsers.mockRejectedValue(new ApiError(status, "Error", "{}"));
+    render(<UserSearchInput {...defaultProps} />);
+    const input = screen.getByPlaceholderText("Search by name, username, or email...") as HTMLInputElement;
+    await user.type(input, "ali");
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    await waitFor(() => expect(mockSearchUsers).toHaveBeenCalled());
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(input.disabled).toBe(false);
+  });
+
+  it("explains a 403 and clears the message on the next edit", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mockSearchUsers.mockRejectedValue(new ApiError(403, "Forbidden", "{}"));
+    render(<UserSearchInput {...defaultProps} />);
+    const input = screen.getByPlaceholderText("Search by name, username, or email...") as HTMLInputElement;
+    await user.type(input, "ali");
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    await waitFor(() =>
+      expect(screen.getByText("Only project admins can search for people to add.")).toBeDefined()
+    );
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(input.disabled).toBe(false);
+    await user.type(input, "c");
+    expect(screen.queryByText("Only project admins can search for people to add.")).toBeNull();
   });
 });
