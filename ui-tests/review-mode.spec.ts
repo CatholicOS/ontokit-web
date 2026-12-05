@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { createDemoEditor } from "../lib/compare/fixtureEditor";
 
@@ -383,3 +384,50 @@ test("reviews in the graph: ghosts, added and removed links, and the detail pane
   await expect(canvas.locator('[data-edge-change="removed"]')).toHaveText(["− subclass of"]);
   await shot("ghost-selected");
 });
+
+/** Serious and critical axe findings on the whole page; the dev-only overlay is not part of the product. */
+async function seriousViolations(page: Page) {
+  const { violations } = await new AxeBuilder({ page }).exclude("nextjs-portal").analyze();
+  return violations
+    .filter(({ impact }) => impact === "serious" || impact === "critical")
+    .map(({ id, nodes }) => ({
+      id,
+      // A branch row holds its child rows, as the ARIA tree pattern asks, so its subtree text
+      // always runs past its own name; axe's label-in-name rule misreads that nesting.
+      targets: nodes.map((node) => node.target.join(" ")).filter((target) => id !== "label-content-name-mismatch" || !target.startsWith("#tree-item-")),
+    }))
+    .filter(({ targets }) => targets.length > 0)
+    .map(({ id, targets }) => `${id}: ${targets.join(", ")}`);
+}
+
+/** Loading states pass through disabled and skeleton styles, so the check holds once the view settles. */
+async function settled(page: Page, view: string) {
+  await expect(async () => expect(await seriousViolations(page), view).toEqual([])).toPass({ timeout: 20_000 });
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`has no serious accessibility violations in the editor, graph, and review views (${scheme})`, async ({ page, baseURL }, testInfo) => {
+    test.skip(testInfo.project.name === "phone", "The desktop layout shows the tree, detail pane, and graph together.");
+    await stubEditor(page, baseURL);
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+
+    // Review off: the editor's tree and detail pane, then its Graph.
+    await page.goto(`/projects/compare-demo/editor?${new URLSearchParams({ branch: "main", classIri: `${ns}Lease` })}`);
+    await expect(page.getByRole("region", { name: "Review" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Lease" }).first()).toBeVisible();
+    await settled(page, "editor");
+    await page.getByRole("button", { name: "Show relationship graph" }).click();
+    await expect(page.getByRole("group", { name: "Graph of Lease" })).toBeVisible();
+    await settled(page, "graph");
+
+    // Review on: the changed-classes tree, then the review graph.
+    await page.goto(reviewUrl());
+    await expect(page.getByRole("tree", { name: "Changed classes" })).toBeVisible();
+    await expect(page.getByTestId("review-progress")).toContainText("of 46 decided");
+    await settled(page, "review tree");
+    await page.goto(reviewUrl({ view: "graph" }));
+    await expect(page.getByTestId("review-progress")).toContainText("of 46 decided");
+    await expect(page.getByTestId("graph-pane")).toBeVisible();
+    await settled(page, "review graph");
+  });
+}

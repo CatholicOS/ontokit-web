@@ -484,7 +484,7 @@ function GraphPanel({
             "flex items-center gap-1 rounded-sm px-2 py-1 text-xs font-medium transition-colors",
             "text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700",
           )}
-          aria-label={`Switch to ${direction === "TB" ? "left-to-right" : "top-to-bottom"} layout`}
+          aria-label={`${direction === "TB" ? "Top-Down" : "Left-Right"}. Switch to ${direction === "TB" ? "left-to-right" : "top-to-bottom"} layout`}
         >
           {direction === "TB" ? (
             <ArrowDown className="h-3.5 w-3.5" />

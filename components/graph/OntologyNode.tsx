@@ -153,7 +153,11 @@ export const OntologyNode = memo(function OntologyNode({
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onKeyDown={handleKeyDown}
-      aria-label={`${label}${review ? `, ${reviewWords(review)}` : ""}${nodeType === "unexplored" ? " (click to expand)" : isWebLink ? " (opens in a new tab)" : ""}`}
+      // A plain card takes its name from its own text, label then child count, so the two cannot drift
+      // apart (WCAG 2.5.3). Review marks and the expand and new-tab hints need words the card does not show.
+      aria-label={review || nodeType === "unexplored" || isWebLink
+        ? `${label}${showChildCount ? ` ${childCount} ${childCount === 1 ? "child" : "children"}` : ""}${review ? `, ${reviewWords(review)}` : ""}${nodeType === "unexplored" ? " (click to expand)" : isWebLink ? " (opens in a new tab)" : ""}`
+        : undefined}
       title={nodeType === "external" ? id : label}
     >
       <Handle type="target" position={Position.Bottom} className="h-px! w-px! border-0! opacity-0!" />
@@ -193,14 +197,14 @@ export const OntologyNode = memo(function OntologyNode({
       </div>
 
       {showChildCount && (
-        <span
+        <div
           className={cn(
-            "mt-1 block text-[12px] leading-none",
+            "mt-1 text-[12px] leading-none",
             isFocus ? "text-primary-100" : "text-slate-500 dark:text-slate-400",
           )}
         >
           {childCount} {childCount === 1 ? "child" : "children"}
-        </span>
+        </div>
       )}
 
       {mark && MarkIcon && review && (
