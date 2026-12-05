@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from "react";
 import { getLocalName } from "@/lib/utils";
 import { getApiErrorMessage, projectOntologyApi, type EntitySearchResult } from "@/lib/api/client";
 import { EntityTree } from "@/components/editor/shared/EntityTree";
+import { ReviewTreePane } from "@/components/editor/shared/ReviewTreePane";
 import type { EntityTreeNode } from "@/lib/ontology/types";
 
 interface PropertyTreeProps {
@@ -22,7 +23,19 @@ interface PropertyGroup {
   isExpanded: boolean;
 }
 
-export function PropertyTree({
+/**
+ * The property tree. In review mode it shows the properties the draft changes,
+ * with the ordinary grouped list (marks on) behind the "Show every property" switch.
+ */
+export function PropertyTree(props: PropertyTreeProps) {
+  return (
+    <ReviewTreePane kind="property" selectedIri={props.selectedIri} onSelect={props.onSelect}>
+      {(select) => <OrdinaryPropertyTree {...props} onSelect={select} />}
+    </ReviewTreePane>
+  );
+}
+
+function OrdinaryPropertyTree({
   projectId,
   accessToken,
   branch,

@@ -186,7 +186,7 @@ test('hosted runs remove the credential directory and never put secrets in the r
     const stage = async destination => {
       await mkdir(destination, {mode: 0o700});
       const paths = {folio: path.join(destination, 'FOLIO.owl'), catholicCtt: path.join(destination, 'c.ttl')};
-      for (const target of Object.values(paths)) await writeFile(target, 'x');
+      for (const target of Object.values(paths)) await writeFile(target, 'x', {mode: 0o600});
       return {paths, manifest: {
         files: {folio: {...UPSTREAM.folio}, catholic: {...UPSTREAM.catholic}, catholicCtt: {sha256: 'e'.repeat(64)}},
         ctt: {source: {site: 'https://ctt.jaces.com/', build: {date: '2026-10-19', commit: 'f66099a'}}, calibration: 'uncalibrated', terms: 250, communities: 24, falseFriends: 6},
@@ -199,6 +199,7 @@ test('hosted runs remove the credential directory and never put secrets in the r
       assert.equal(receipt.rehearsal.folio.commit, UPSTREAM.folio.commit);
       assert.equal(receipt.passed, false);
       assert.deepEqual(receipt.acceptance, {scope: 'hosted-rehearsal', hostedAcceptance: false});
+      assert.deepEqual(receipt.disposition.privateArtifacts, {status: 'removed-after-backup', verified: true});
       await assert.rejects(readFile(path.join(runDir, 'playwright-run.json')), {code: 'ENOENT'});
       const text = await readFile(receiptFile, 'utf8');
       for (const secret of ['"pw"', 'password', '@example.org', 'auth.example.org']) assert.equal(text.includes(secret), false, secret);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, type Mock } from "vitest";
-import { render, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 // ── Mocks (must precede component import) ──
 
@@ -57,6 +57,7 @@ vi.mock("@/lib/hooks/useSuggestions", () => ({
     if (!requestFns[key]) requestFns[key] = vi.fn();
     return {
       items: [],
+      acceptingIndices: new Set(),
       isLoading: false,
       error: null,
       request: requestFns[key],
@@ -116,6 +117,45 @@ describe("ClassDetailPanel auto-suggest on navigate (M-1)", () => {
     for (const key of Object.keys(requestFns)) delete requestFns[key];
     mockGetClassDetail.mockResolvedValue(makeClassDetail());
     mockGetIssues.mockResolvedValue({ items: [] });
+  });
+
+  it("requests siblings using the selected batch size", async () => {
+    mockGetClassDetail.mockResolvedValue({
+      ...makeClassDetail(), parent_iris: ["https://example.org/Agent"],
+    });
+    render(<ClassDetailPanel {...BASE_PROPS} canUseLLM />);
+    const button = await screen.findByRole("button", { name: "Suggest siblings" });
+    fireEvent.change(screen.getByLabelText("Batch size"), { target: { value: "10" } });
+    fireEvent.click(button);
+    expect(requestFns.siblings).toHaveBeenCalledExactlyOnceWith(10, expect.any(Function));
+  });
+
+  it("explains why sibling suggestions are disabled for a root", async () => {
+    render(<ClassDetailPanel {...BASE_PROPS} canUseLLM />);
+    const button = await screen.findByRole("button", { name: "Suggest siblings" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.getAttribute("title")).toMatch(/no parent/i);
+    fireEvent.click(button);
+    expect(requestFns.siblings).not.toHaveBeenCalled();
+  });
+
+  it("drops a tree request when the reader leaves before the class loads", async () => {
+    const intent = { kind: "children" as const, iri: BASE_PROPS.classIri, projectId: "proj-1", branch: "main" };
+    const consumed = vi.fn();
+    let resolveDetail: (detail: ReturnType<typeof makeClassDetail>) => void = () => {};
+    mockGetClassDetail.mockImplementationOnce(() => new Promise((resolve) => { resolveDetail = resolve; }));
+    const props = { ...BASE_PROPS, canUseLLM: true, autoSuggestOnMount: intent, onAutoSuggestConsumed: consumed };
+    const view = render(<ClassDetailPanel {...props} />);
+    await waitFor(() => expect(mockGetClassDetail).toHaveBeenCalledTimes(1));
+
+    view.rerender(<ClassDetailPanel {...props} classIri="http://example.org/ontology#Other" />);
+    await waitFor(() => expect(consumed).toHaveBeenCalledExactlyOnceWith(intent));
+    resolveDetail(makeClassDetail());
+
+    // The layout would clear the request; a late return must not spend a call either way.
+    view.rerender(<ClassDetailPanel {...props} />);
+    await screen.findByRole("button", { name: "Suggest subclasses" });
+    expect(requestFns.children).not.toHaveBeenCalled();
   });
 
   it("fires the annotation request exactly once on mount when flagged", async () => {

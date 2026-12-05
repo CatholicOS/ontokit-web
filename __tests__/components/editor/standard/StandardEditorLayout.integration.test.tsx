@@ -6,14 +6,63 @@ import { layoutFetch, layoutNs, layoutProps, LayoutProviders } from "../../../fi
 import { useSelectionStore } from "@/lib/stores/selectionStore";
 import { useSuggestionStore } from "@/lib/stores/suggestionStore";
 
-vi.mock("next-auth/react", () => ({ useSession: () => ({ data: null, status: "unauthenticated" }) }));
+const session = vi.hoisted(() => ({ signedIn: false }));
+vi.mock("next-auth/react", () => ({
+  useSession: () => session.signedIn
+    ? { data: { user: {}, accessToken: "fixture" }, status: "authenticated" }
+    : { data: null, status: "unauthenticated" },
+}));
 vi.mock("next/dynamic", () => ({ default: () => (props: { onNavigateToClass: (iri: string) => void }) => <button onClick={() => props.onNavigateToClass("https://example.org/layout#Target")}>Graph target</button> }));
-beforeEach(() => { useSelectionStore.getState().clear(); useSuggestionStore.getState().clearAllSuggestions(); vi.stubGlobal("fetch", layoutFetch()); });
+beforeEach(() => { session.signedIn = false; useSelectionStore.getState().clear(); useSuggestionStore.getState().clearAllSuggestions(); vi.stubGlobal("fetch", layoutFetch()); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const mount = (props = layoutProps()) => render(<LayoutProviders><StandardEditorLayout {...props} /></LayoutProviders>);
 
 describe("standard layout integrated entity navigation", () => {
-  it("returns from graph navigation to the selected class panel", async () => {
+  it("selects the tree class and requests siblings exactly once", async () => {
+    session.signedIn = true;
+    const root = layoutNs + "Root";
+    const child = layoutNs + "Child";
+    const requests: unknown[] = [];
+    const normal = layoutFetch();
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      let body: unknown;
+      if (url.includes("/llm/status")) body = { configured: true, budget_exhausted: false };
+      else if (url.includes("/llm/generate-suggestions")) {
+        requests.push(JSON.parse(String(init?.body)));
+        body = {
+          suggestions: [{ iri: layoutNs + "Peer", label: "Peer", suggestion_type: "siblings", provenance: "llm-proposed", validation_errors: [], duplicate_verdict: "pass", duplicate_candidates: [] }],
+          input_tokens: 12, output_tokens: 5,
+        };
+      } else if (url.includes("/ontology/classes/")) {
+        body = { iri: child, labels: [{ value: "Child", lang: "en" }], comments: [], annotations: [],
+          parent_iris: [root], parent_labels: { [root]: "Root" }, child_count: 0, is_defined: true };
+      } else if (url.includes("/lint/")) body = { items: [] };
+      else return normal(input);
+      return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+    });
+
+    function Editor() {
+      const [selectedIri, selectNode] = React.useState<string | null>(null);
+      return <StandardEditorLayout {...layoutProps({
+        selectedIri, selectNode, userRole: "editor",
+        nodes: [{ iri: root, label: "Root", isExpanded: true, isLoading: false, hasChildren: true,
+          children: [{ iri: child, label: "Child", isExpanded: false, isLoading: false, hasChildren: false, children: [] }] }],
+      })} />;
+    }
+
+    render(<LayoutProviders><Editor /></LayoutProviders>);
+    fireEvent.contextMenu(screen.getByRole("treeitem", { name: "Child" }));
+    const item = await screen.findByRole("menuitem", { name: "Suggest Siblings" });
+    await waitFor(() => expect(item.hasAttribute("data-disabled")).toBe(false));
+    fireEvent.click(item);
+    const heading = await screen.findByRole("heading", { name: "Suggested siblings of Child" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(useSelectionStore.getState()).toMatchObject({ iri: child, type: "class" });
+    expect(requests).toEqual([{ class_iri: child, branch: "work", suggestion_type: "siblings", batch_size: 5 }]);
+  });
+
+  it("refocuses the graph on a clicked class, and Back to Details returns to the class panel", async () => {
     const p = layoutProps({ selectedIri: layoutNs + "Root" });
     const normal = layoutFetch();
     vi.mocked(fetch).mockImplementation(async input => {
@@ -26,6 +75,8 @@ describe("standard layout integrated entity navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Show relationship graph" }));
     fireEvent.click(screen.getByRole("button", { name: "Graph target" }));
     expect(p.navigateToNode).toHaveBeenCalledExactlyOnceWith(layoutNs + "Target");
+    expect(screen.getByRole("button", { name: "Graph target" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Back to details" }));
     expect(screen.queryByRole("button", { name: "Graph target" })).toBeNull();
     expect(await screen.findByRole("heading", { name: "Root class" })).toBeDefined();
   });

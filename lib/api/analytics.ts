@@ -3,6 +3,7 @@
  */
 
 import { api } from "./client";
+import type { ChangeOrigin } from "./changes";
 
 export type ChangeEventType =
   | "create"
@@ -19,9 +20,12 @@ export interface ChangeEvent {
   entity_iri: string;
   entity_type: string;
   event_type: ChangeEventType;
-  user_id: string;
-  user_name?: string;
+  user_id: string | null;
+  user_name?: string | null;
   commit_hash?: string;
+  origin?: ChangeOrigin;
+  origin_model?: string | null;
+  origin_batch_id?: string | null;
   changed_fields: string[];
   old_values?: Record<string, unknown>;
   new_values?: Record<string, unknown>;

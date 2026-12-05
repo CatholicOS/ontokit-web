@@ -1,5 +1,7 @@
 "use client";
 
+import { useReviewMode } from "@/components/review/ReviewModeProvider";
+import { ALT_LABEL, ReviewDetailFallback, ReviewEntityDetail, type EntityReviewDetail } from "@/components/review/ReviewEntityDetail";
 import { useState, useEffect, useCallback, useMemo, useRef, useId, type ReactNode } from "react";
 import {
   ExternalLink,
@@ -45,6 +47,7 @@ import { CrossReferencesPanel } from "@/components/editor/CrossReferencesPanel";
 import { SimilarConceptsPanel } from "@/components/editor/SimilarConceptsPanel";
 import { EntityHistoryTab } from "@/components/editor/EntityHistoryTab";
 import { useAutoSave } from "@/lib/hooks/useAutoSave";
+import { siblingSuggestionLockReason } from "@/components/editor/TreeNodeContextMenu";
 import { useToast } from "@/lib/context/ToastContext";
 import { AUTO_SAVE_TEACHING_TOAST } from "@/lib/editor/autoSave";
 import { useSuggestions } from "@/lib/hooks/useSuggestions";
@@ -52,10 +55,14 @@ import { useTranslationConfig } from "@/lib/hooks/useTranslationConfig";
 import { useTranslationState } from "@/lib/hooks/useTranslationState";
 import { useAnnounce } from "@/components/ui/ScreenReaderAnnouncer";
 import { getTranslationErrorMessage, type OnDemandTranslationPredicate, type TranslationEntityStateItem } from "@/lib/api/translations";
-import { SuggestionCard, SuggestionSkeleton, SuggestImprovementsButton } from "@/components/editor/suggestions";
-import type { GeneratedSuggestion } from "@/lib/api/generation";
-import { provenanceFromSuggestion, type AcceptedSuggestionProvenance } from "@/lib/ontology/suggestionProvenance";
+import { SuggestionSkeleton, SuggestImprovementsButton } from "@/components/editor/suggestions";
+import { SuggestionBatchReview } from "@/components/editor/suggestions/SuggestionBatchReview";
+import { SuggestionReviewCards, type MarkSuggestionDistinct } from "@/components/editor/suggestions/SuggestionReviewCards";
+import type { DuplicateCandidate, GeneratedSuggestion } from "@/lib/api/generation";
+import { provenanceFromSuggestion } from "@/lib/ontology/suggestionProvenance";
+import type { AcceptedClassSuggestion } from "@/lib/editor/generatedEntityPersistence";
 import { distinctDecisionsApi } from "@/lib/api/duplicateCheck";
+import { treeItemId } from "@/components/editor/shared/EntityTreeNode";
 import type { ProjectRole } from "@/lib/api/projects";
 
 /** Ensure an array of localized strings always ends with an empty placeholder row */
@@ -66,12 +73,26 @@ export function ensureTrailingEmpty(arr: LocalizedString[]): LocalizedString[] {
   return arr;
 }
 
+function acceptedClassSuggestion(suggestion: GeneratedSuggestion): AcceptedClassSuggestion | undefined {
+  const provenance = provenanceFromSuggestion(suggestion);
+  return suggestion.definition == null ? provenance : { ...provenance, definition: suggestion.definition };
+}
+
 /** Minimal data from the tree node, used as fallback when the API has no data yet */
 export interface TreeNodeFallback {
   label: string;
   iri: string;
   parentIri?: string;
   parentLabel?: string;
+}
+
+export type ClassSuggestionKind = Extract<GeneratedSuggestion["suggestion_type"], "children" | "siblings">;
+
+export interface ClassSuggestionIntent {
+  kind: ClassSuggestionKind;
+  iri: string;
+  projectId: string;
+  branch?: string;
 }
 
 interface ClassDetailPanelProps {
@@ -103,14 +124,34 @@ interface ClassDetailPanelProps {
 
   // LLM suggestion support
   canUseLLM?: boolean;
+  llmSuggestionLockedReason?: string;
   byoKey?: string;
   userRole?: ProjectRole;
-  onAddSuggestedChild?: (iri: string, label: string, parentIri: string, provenance?: AcceptedSuggestionProvenance) => Promise<void>;
+  classAcceptanceLockedReason?: string;
+  onAddSuggestedChild?: (iri: string, label: string, parentIri: string, suggestion?: AcceptedClassSuggestion) => Promise<void>;
   /** When true, auto-fire annotation suggestions when classIri changes (D-09) */
   autoSuggestAnnotationsOnMount?: boolean;
+  autoSuggestOnMount?: ClassSuggestionIntent | null;
+  onAutoSuggestConsumed?: (intent: ClassSuggestionIntent) => void;
+  restoreHiddenTreeFocus?: () => boolean;
 }
 
-export function ClassDetailPanel({
+export function ClassDetailPanel(props: ClassDetailPanelProps) {
+  const review = useReviewMode();
+  if (!review || !props.classIri) return <ClassDetailContent {...props} />;
+  return (
+    <ReviewEntityDetail iri={props.classIri} kind="class" branch={props.branch} review={review}>
+      {(detail) => (
+        <ClassDetailContent {...props} branch={detail.branch} reviewDetail={detail}
+          canEdit={false} canUseLLM={false} canPropose={false} showSignInToEdit={false}
+          headerActions={undefined} onNavigateToSource={undefined}
+          onNavigateToClass={props.onNavigateToClass && ((iri) => review.guard(() => props.onNavigateToClass?.(iri)))} />
+      )}
+    </ReviewEntityDetail>
+  );
+}
+
+function ClassDetailContent({
   projectId,
   classIri,
   accessToken,
@@ -130,13 +171,27 @@ export function ClassDetailPanel({
   isProposeEditStarting,
   isAnonymousProposalMode: _isAnonymousProposalMode,
   canUseLLM,
+  llmSuggestionLockedReason,
   byoKey,
   userRole: _userRole,
   onAddSuggestedChild,
+  classAcceptanceLockedReason,
   autoSuggestAnnotationsOnMount,
-}: ClassDetailPanelProps) {
+  autoSuggestOnMount,
+  onAutoSuggestConsumed,
+  restoreHiddenTreeFocus,
+  reviewDetail,
+}: ClassDetailPanelProps & { reviewDetail?: EntityReviewDetail }) {
   const labelId = useId();
-  const [classDetail, setClassDetail] = useState<OWLClassDetail | null>(null);
+  const [batchSize, setBatchSize] = useState(5);
+  const [requestVersions, setRequestVersions] = useState({ children: 0, siblings: 0 });
+  const subclassTrigger = useRef<HTMLButtonElement>(null);
+  const siblingTrigger = useRef<HTMLButtonElement>(null);
+  const treeRequests = useRef({ children: false, siblings: false });
+  const detailKey = JSON.stringify([projectId, branch, classIri]);
+  const reviewRevision = reviewDetail?.revision;
+  const [detailResult, setDetailResult] = useState<{ key: string; detail: OWLClassDetail } | null>(null);
+  const classDetail = detailResult?.key === detailKey ? detailResult.detail : null;
   const [classIssues, setClassIssues] = useState<LintIssue[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -380,7 +435,7 @@ export function ClassDetailPanel({
   // Fetch class data
   useEffect(() => {
     if (!classIri) {
-      setClassDetail(null);
+      setDetailResult(null);
       setClassIssues([]);
       return;
     }
@@ -396,7 +451,7 @@ export function ClassDetailPanel({
           lintApi.getIssues(projectId, accessToken, { subject_iri: classIri, limit: 50 }).catch(() => ({ items: [] })),
         ]);
         if (cancelled) return;
-        setClassDetail(detail);
+        setDetailResult({ key: detailKey, detail });
         setClassIssues(issuesResponse.items);
       } catch (err) {
         if (cancelled) return;
@@ -411,7 +466,7 @@ export function ClassDetailPanel({
         } else {
           setError(err instanceof Error ? err.message : "Failed to load class details");
         }
-        setClassDetail(null);
+        setDetailResult(null);
         setClassIssues([]);
       } finally {
         if (!cancelled) {
@@ -424,7 +479,7 @@ export function ClassDetailPanel({
     return () => {
       cancelled = true;
     };
-  }, [projectId, classIri, accessToken, branch, selectedNodeFallback, refreshKey]);
+  }, [projectId, classIri, accessToken, branch, detailKey, selectedNodeFallback, refreshKey, reviewRevision]);
 
   // Resolve labels for relationship target IRIs
   useEffect(() => {
@@ -607,28 +662,24 @@ export function ClassDetailPanel({
       // D-07: Create entity directly in tree WITHOUT opening AddEntityDialog
       // New entities retain the accepted suggestion's AI origin (PROV-O).
       if (!onAddSuggestedChild) throw new Error("Generated entity persistence is unavailable.");
-      await onAddSuggestedChild(suggestion.iri, editedValue ?? suggestion.label, classIri!, provenanceFromSuggestion(suggestion));
+      await onAddSuggestedChild(suggestion.iri, editedValue ?? suggestion.label, classIri!, acceptedClassSuggestion(suggestion));
     },
     [onAddSuggestedChild, classIri],
   );
 
-  const getSiblingAcceptanceError = useCallback(() => {
-    const parentCount = classDetail?.parent_iris.length ?? 0;
-    if (parentCount === 0) {
-      return "Cannot accept this sibling suggestion because the selected class has no parent. Add or choose a parent first.";
-    }
-    if (parentCount > 1) {
-      return "Cannot accept this sibling suggestion because the selected class has multiple parents. Choose which parent should receive the sibling first.";
-    }
-    return null;
-  }, [classDetail?.parent_iris]);
+  const subclassAcceptanceReason = classAcceptanceLockedReason ||
+    (onAddSuggestedChild ? undefined : "Generated entity persistence is unavailable.");
+  const siblingParentReason = siblingSuggestionLockReason(classDetail?.parent_iris ?? []);
+  const siblingAcceptanceReason = subclassAcceptanceReason || siblingParentReason;
+  const classRequestLockedReason = llmSuggestionLockedReason || classAcceptanceLockedReason;
+  const canRequestClasses = !!canUseLLM && !classRequestLockedReason;
 
   const handleAcceptSiblingSuggestion = useCallback(
     async (suggestion: GeneratedSuggestion, editedValue?: string) => {
       const parentIri = classDetail?.parent_iris[0];
       if (!parentIri) throw new Error("Choose a parent before accepting this sibling suggestion.");
       if (!onAddSuggestedChild) throw new Error("Generated entity persistence is unavailable.");
-      await onAddSuggestedChild(suggestion.iri, editedValue ?? suggestion.label, parentIri, provenanceFromSuggestion(suggestion));
+      await onAddSuggestedChild(suggestion.iri, editedValue ?? suggestion.label, parentIri, acceptedClassSuggestion(suggestion));
     },
     [classDetail?.parent_iris, onAddSuggestedChild],
   );
@@ -694,16 +745,22 @@ export function ClassDetailPanel({
 
   const childrenSuggestions = useSuggestions({
     ...suggestionOpts,
+    canUseLLM: canRequestClasses,
     suggestionType: "children",
     onAccepted: handleAcceptChildSuggestion,
+    getAcceptanceError: () => subclassAcceptanceReason ?? null,
   });
 
   const siblingsSuggestions = useSuggestions({
     ...suggestionOpts,
+    canUseLLM: canRequestClasses,
     suggestionType: "siblings",
     onAccepted: handleAcceptSiblingSuggestion,
-    getAcceptanceError: getSiblingAcceptanceError,
+    getAcceptanceError: () => siblingAcceptanceReason ?? null,
   });
+
+  const subclassRequestReason = classRequestLockedReason || childrenSuggestions.busyReason;
+  const siblingRequestReason = classRequestLockedReason || siblingParentReason || siblingsSuggestions.busyReason;
 
   const annotationsSuggestions = useSuggestions({
     ...suggestionOpts,
@@ -738,10 +795,80 @@ export function ClassDetailPanel({
     }
   }, [classIri, autoSuggestAnnotationsOnMount, canUseLLM]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Helper: Render suggestion slot for a section ──
-  const renderSuggestionSlot = useCallback((
-    suggestions: ReturnType<typeof useSuggestions>,
-  ) => (
+  const requestClassSuggestions = useCallback((kind: ClassSuggestionKind, fromTree = false) => {
+    if (kind === "siblings" && siblingParentReason) return;
+    const request = kind === "children" ? childrenSuggestions.request : siblingsSuggestions.request;
+    void request(batchSize, () => {
+      treeRequests.current[kind] = fromTree;
+      setRequestVersions((previous) => ({ ...previous, [kind]: previous[kind] + 1 }));
+    });
+  }, [batchSize, childrenSuggestions.request, siblingParentReason, siblingsSuggestions.request]);
+
+  const consumedIntent = useRef<ClassSuggestionIntent>(null);
+  const shownIntent = useRef<ClassSuggestionIntent>(null);
+  useEffect(() => {
+    if (!autoSuggestOnMount || consumedIntent.current === autoSuggestOnMount) return;
+    if (autoSuggestOnMount.iri !== classIri || autoSuggestOnMount.projectId !== projectId ||
+      autoSuggestOnMount.branch !== branch) {
+      // The reader left before the class loaded. Drop the request so a later
+      // visit to that class never spends a generation call nobody asked for.
+      if (shownIntent.current === autoSuggestOnMount) {
+        consumedIntent.current = autoSuggestOnMount;
+        onAutoSuggestConsumed?.(autoSuggestOnMount);
+      }
+      return;
+    }
+    shownIntent.current = autoSuggestOnMount;
+    if (!classDetail || !canUseLLM || !accessToken) return;
+
+    consumedIntent.current = autoSuggestOnMount;
+    onAutoSuggestConsumed?.(autoSuggestOnMount);
+    if (autoSuggestOnMount.kind === "siblings" && siblingParentReason) {
+      siblingTrigger.current?.focus();
+      return;
+    }
+    void requestClassSuggestions(autoSuggestOnMount.kind, true);
+  }, [accessToken, autoSuggestOnMount, branch, canUseLLM, classDetail, classIri, onAutoSuggestConsumed, projectId, requestClassSuggestions, siblingParentReason]);
+
+  const returnSuggestionFocus = (kind: ClassSuggestionKind) => {
+    if (treeRequests.current[kind] && classIri) {
+      const row = document.getElementById(treeItemId(classIri));
+      const tree = row?.closest<HTMLElement>('[role="tree"]');
+      if (tree?.getClientRects().length) {
+        tree.focus();
+        return;
+      }
+      if (restoreHiddenTreeFocus?.()) return;
+    }
+    (kind === "children" ? subclassTrigger : siblingTrigger).current?.focus();
+  };
+
+  const markDistinct = useCallback<MarkSuggestionDistinct>(async (
+    suggestion: GeneratedSuggestion, candidate: DuplicateCandidate, reason: string,
+  ) => {
+    if (!accessToken) return;
+    const parentIri = suggestion.suggestion_type === "children"
+      ? classIri
+      : suggestion.suggestion_type === "siblings"
+        ? (classDetail?.parent_iris[0] ?? classIri)
+        : null;
+    await distinctDecisionsApi.mark(projectId, {
+      proposed_iri: suggestion.iri,
+      label: suggestion.label,
+      candidate_iri: candidate.iri,
+      candidate_branch: candidate.branch,
+      entity_type: "class",
+      parent_iri: parentIri,
+      reason,
+    }, accessToken);
+    toast.success(
+      "Distinct entities recorded",
+      `${suggestion.label} will no longer be blocked by ${candidate.label} while their relevant content remains unchanged.`,
+    );
+  }, [accessToken, classDetail?.parent_iris, classIri, projectId, toast]);
+  const onMarkDistinct = canEdit && accessToken ? markDistinct : undefined;
+
+  const renderSuggestionSlot = (suggestions: ReturnType<typeof useSuggestions>) => (
     <>
       {suggestions.isLoading && (
         <div role="list" className="space-y-2 mt-2">
@@ -752,49 +879,21 @@ export function ClassDetailPanel({
       )}
       {suggestions.error && (
         <div className="mt-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-900/20 dark:text-red-400">
-          {suggestions.error} <button onClick={suggestions.request} className="underline">Retry</button>
+          {suggestions.error} <button onClick={() => { void suggestions.request(); }} className="underline">Retry</button>
         </div>
       )}
-      {suggestions.items.filter((s) => s.status !== "rejected").length > 0 && (
-        <div role="list" className="space-y-2 mt-2">
-          {suggestions.items.map((item, i) =>
-            item.status !== "rejected" ? (
-              <SuggestionCard
-                key={item.suggestion.iri ?? i}
-                item={item}
-                onAccept={() => { void suggestions.accept(i); }}
-                onReject={() => suggestions.reject(i)}
-                onEdit={(val) => { suggestions.edit(i, val); void suggestions.accept(i); }}
-                busy={suggestions.acceptingIndices.has(i)}
-                onMarkDistinct={canEdit && accessToken ? async (candidate, reason) => {
-                  const parentIri = item.suggestion.suggestion_type === "children"
-                    ? classIri
-                    : item.suggestion.suggestion_type === "siblings"
-                      ? (classDetail?.parent_iris[0] ?? classIri)
-                      : null;
-                  await distinctDecisionsApi.mark(projectId, {
-                    proposed_iri: item.suggestion.iri,
-                    label: item.suggestion.label,
-                    candidate_iri: candidate.iri,
-                    candidate_branch: candidate.branch,
-                    entity_type: "class",
-                    parent_iri: parentIri,
-                    reason,
-                  }, accessToken);
-                  suggestions.markDistinct(i, candidate);
-                  toast.success(
-                    "Distinct entities recorded",
-                    `${item.suggestion.label} will no longer be blocked by ${candidate.label} while their relevant content remains unchanged.`,
-                  );
-                } : undefined}
-                disabled={item.suggestion.duplicate_verdict === "block"}
-              />
-            ) : null,
-          )}
-        </div>
-      )}
+      <SuggestionReviewCards review={suggestions} onMarkDistinct={onMarkDistinct} />
     </>
-  ), [accessToken, canEdit, classDetail?.parent_iris, classIri, projectId, toast]);
+  );
+
+  const getExistingSiblingCount = async () => {
+    const children = await Promise.all((classDetail?.parent_iris ?? []).map((parent) =>
+      projectOntologyApi.getClassChildren(projectId, parent, accessToken, branch),
+    ));
+    const siblings = new Set(children.flatMap((response) => response.nodes.map((node) => node.iri)));
+    if (classIri) siblings.delete(classIri);
+    return siblings.size;
+  };
 
   const translationValues = (predicate: string) =>
     translationItems.filter((item) => item.predicate === predicate);
@@ -848,12 +947,19 @@ export function ClassDetailPanel({
     );
   }
 
-  if (isLoading) {
+  // A saved suggestion refreshes the class. Keep the current review mounted
+  // so its progress, confirmation and requester focus survive that refresh.
+  const reviewingBatch = classDetail && (childrenSuggestions.hasBatch || siblingsSuggestions.hasBatch);
+  if (isLoading && !reviewingBatch && !reviewDetail) {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-200 border-t-primary-600" />
       </div>
     );
+  }
+
+  if (reviewDetail && !classDetail) {
+    return <ReviewDetailFallback detail={reviewDetail} iri={classIri}>{error && <p role="alert" className="text-sm">{error}</p>}</ReviewDetailFallback>;
   }
 
   if (error) {
@@ -948,7 +1054,7 @@ export function ClassDetailPanel({
                       onClick={onProposeEdit}
                       disabled={isProposeEditStarting}
                       aria-busy={isProposeEditStarting}
-                      className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-emerald-600 hover:bg-emerald-50 max-md:min-h-11 dark:text-emerald-400 dark:hover:bg-emerald-900/20"
+                      className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 max-md:min-h-11 dark:text-emerald-400 dark:hover:bg-emerald-900/20"
                       title="Propose an edit to this class"
                     >
                       <Pencil className="h-3.5 w-3.5" />
@@ -1004,6 +1110,7 @@ export function ClassDetailPanel({
             </div>
           </div>
         </div>
+        {reviewDetail?.rows("header")}
       </div>
 
       {/* ═══ AUTO-SAVE AFFORDANCE BAR — pinned edit toolbar ═══ */}
@@ -1022,18 +1129,19 @@ export function ClassDetailPanel({
 
         {/* Content */}
         <div className="p-4 space-y-3">
+          {reviewDetail?.status}
           {translationItems.some((item) => item.state === "pending") && (
             <div role="status" className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
               <Clock className="h-3.5 w-3.5" />
               Translations pending for this entity
             </div>
           )}
-          {translationState.translateError && failedTranslation && (
+          {!reviewDetail && translationState.translateError && failedTranslation && (
             <p role="alert" className="text-xs text-red-600">
               {getTranslationErrorMessage(translationState.translateError, "Translation failed.")} <button className="underline" onClick={() => void requestFieldTranslation(failedTranslation, failedTranslation === "skos:definition" ? "definition" : "example")}>Retry</button>
             </p>
           )}
-          {translationState.pendingNotice && (
+          {!reviewDetail && translationState.pendingNotice && (
             <p role="alert" className="text-xs text-amber-700">
               {translationState.pendingNotice}{requestedTranslation && <> <button className="underline" onClick={() => void requestFieldTranslation(requestedTranslation, requestedTranslation === "skos:definition" ? "definition" : "example")}>Retry</button></>}
             </p>
@@ -1100,16 +1208,17 @@ export function ClassDetailPanel({
                 })}
               </div>
             </Section>
-          ) : classDetail.labels.length > 0 ? (
+          ) : (classDetail.labels.length > 0 || reviewDetail?.has(LABEL_IRI)) ? (
             <Section title="Primary Label" tooltip="rdfs:label" icon={<Tag className="h-4 w-4" />}>
               <div className="space-y-1">
-                {classDetail.labels.map((label, index) => (
+                {(reviewDetail?.literals(LABEL_IRI, classDetail.labels) ?? classDetail.labels).map((label, index) => (
                   <div key={index} className="flex items-center gap-2">
                     {label.lang && <LanguageFlag lang={label.lang} />}
                     <span className="text-sm text-slate-700 dark:text-slate-300">{label.value}</span>
                     <TranslationStateBadge item={translationItemFor("rdfs:label", label)} />
                   </div>
                 ))}
+                {reviewDetail?.rows(LABEL_IRI)}
                 {provisionalOnly("rdfs:label", classDetail.labels).map((item) => (
                   <ProvisionalTranslationValue key={`${item.language}:${item.value}`} item={item} />
                 ))}
@@ -1131,7 +1240,7 @@ export function ClassDetailPanel({
                   tooltip="skos:definition"
                   icon={<BookOpen className="h-4 w-4" />}
                   headerActions={canUseLLM ? (
-                    <span className="flex items-center gap-1">
+                    <span className="flex flex-wrap items-center gap-1 max-md:justify-end">
                       {fieldTranslationAction("skos:definition", "Definition", defAnnotation?.values.some((value) => value.value.trim()) ?? false)}
                       <SuggestImprovementsButton onRequest={annotationsSuggestions.request} isLoading={annotationsSuggestions.isLoading} disabled={!classIri} />
                     </span>
@@ -1161,28 +1270,30 @@ export function ClassDetailPanel({
               );
             }
 
-            if (defAnnotation && defAnnotation.values.length > 0) {
+            const definitions = defAnnotation?.values ?? [];
+            if (definitions.length || reviewDetail?.has(DEFINITION_IRI)) {
               return (
                 <Section
                   title="Definition"
                   tooltip="skos:definition"
                   icon={<BookOpen className="h-4 w-4" />}
                   headerActions={canUseLLM ? (
-                    <span className="flex items-center gap-1">
-                      {fieldTranslationAction("skos:definition", "Definition", defAnnotation.values.some((value) => value.value.trim()))}
+                    <span className="flex flex-wrap items-center gap-1 max-md:justify-end">
+                      {fieldTranslationAction("skos:definition", "Definition", definitions.some((value) => value.value.trim()))}
                       <SuggestImprovementsButton onRequest={annotationsSuggestions.request} isLoading={annotationsSuggestions.isLoading} disabled={!classIri} />
                     </span>
                   ) : undefined}
                 >
                   <div className="space-y-1">
-                    {defAnnotation.values.map((val, vIndex) => (
+                    {(reviewDetail?.literals(DEFINITION_IRI, definitions) ?? definitions).map((val, vIndex) => (
                       <div key={vIndex} className="flex items-start gap-2">
                         {val.lang && <LanguageFlag lang={val.lang} />}
                         <span className="text-sm text-slate-700 dark:text-slate-300">{val.value}</span>
                         <TranslationStateBadge item={translationItemFor("skos:definition", val)} />
                       </div>
                     ))}
-                    {provisionalOnly("skos:definition", defAnnotation.values).map((item) => (
+                    {reviewDetail?.rows(DEFINITION_IRI)}
+                    {provisionalOnly("skos:definition", definitions).map((item) => (
                       <ProvisionalTranslationValue key={`${item.language}:${item.value}`} item={item} />
                     ))}
                   </div>
@@ -1238,15 +1349,16 @@ export function ClassDetailPanel({
                 })}
               </div>
             </Section>
-          ) : classDetail.comments.length > 0 ? (
+          ) : (classDetail.comments.length > 0 || reviewDetail?.has(COMMENT_IRI)) ? (
             <Section title="Comment(s)" tooltip="rdfs:comment" icon={<MessageSquare className="h-4 w-4" />}>
               <div className="space-y-1">
-                {classDetail.comments.map((comment, index) => (
+                {(reviewDetail?.literals(COMMENT_IRI, classDetail.comments) ?? classDetail.comments).map((comment, index) => (
                   <div key={index} className="flex items-start gap-2">
                     {comment.lang && <LanguageFlag lang={comment.lang} />}
                     <span className="text-sm text-slate-700 dark:text-slate-300">{comment.value}</span>
                   </div>
                 ))}
+                {reviewDetail?.rows(COMMENT_IRI)}
               </div>
             </Section>
           ) : null}
@@ -1256,9 +1368,11 @@ export function ClassDetailPanel({
             const annotationGroups = (isEditing ? editAnnotations : classDetail.annotations || [])
               .filter((a) => a.property_iri !== DEFINITION_IRI && !RELATIONSHIP_PROPERTY_IRIS.has(a.property_iri) && a.values.length > 0);
 
+            const existingProperties = new Set(annotationGroups.map(({ property_iri }) => property_iri));
+            const removedProperties = reviewDetail?.annotationIris.filter((iri) => !existingProperties.has(iri)) ?? [];
             return (
               <>
-                {annotationGroups.map((annotation) => {
+                {[...annotationGroups, ...removedProperties.map((property_iri) => ({ property_iri, values: [] }))].map((annotation) => {
                   const propInfo = getAnnotationPropertyInfo(annotation.property_iri);
                   const icon = getAnnotationIcon(annotation.property_iri);
 
@@ -1291,7 +1405,7 @@ export function ClassDetailPanel({
                   return (
                     <Section
                       key={annotation.property_iri}
-                      title={propInfo.displayLabel}
+                      title={reviewDetail && annotation.property_iri === ALT_LABEL ? "Synonyms" : propInfo.displayLabel}
                       tooltip={propInfo.curie}
                       icon={icon}
                       headerActions={annotation.property_iri === "http://www.w3.org/2004/02/skos/core#example"
@@ -1299,13 +1413,14 @@ export function ClassDetailPanel({
                         : undefined}
                     >
                       <div className="space-y-1">
-                        {annotation.values.map((val, vIdx) => (
+                        {(reviewDetail?.literals(annotation.property_iri, annotation.values) ?? annotation.values).map((val, vIdx) => (
                           <div key={vIdx} className="flex items-center gap-2">
                             {val.lang && <LanguageFlag lang={val.lang} />}
                             <span className="text-sm text-slate-700 dark:text-slate-300">{val.value}</span>
                             <TranslationStateBadge item={translationItemFor(propInfo.curie, val)} />
                           </div>
                         ))}
+                        {reviewDetail?.rows(annotation.property_iri)}
                         {provisionalOnly(propInfo.curie, annotation.values).map((item) => (
                           <ProvisionalTranslationValue key={`${item.language}:${item.value}`} item={item} />
                         ))}
@@ -1412,7 +1527,7 @@ export function ClassDetailPanel({
               </div>
               {renderSuggestionSlot(parentsSuggestions)}
             </Section>
-          ) : classDetail.parent_iris.length > 0 ? (
+          ) : (classDetail.parent_iris.length > 0 || reviewDetail?.has("parents")) ? (
             <Section
               title="Parent(s)"
               tooltip="rdfs:subClassOf"
@@ -1422,7 +1537,7 @@ export function ClassDetailPanel({
               ) : undefined}
             >
               <div className="space-y-1">
-                {classDetail.parent_iris.map((parentIri) => (
+                {(reviewDetail?.iris("parents", classDetail.parent_iris) ?? classDetail.parent_iris).map((parentIri) => (
                   <IriLink
                     key={parentIri}
                     iri={parentIri}
@@ -1430,6 +1545,7 @@ export function ClassDetailPanel({
                     onClick={onNavigateToClass}
                   />
                 ))}
+                {reviewDetail?.rows("parents")}
               </div>
               {renderSuggestionSlot(parentsSuggestions)}
             </Section>
@@ -1447,13 +1563,15 @@ export function ClassDetailPanel({
                       property_iri: a.property_iri,
                       property_label: propInfo.displayLabel,
                       targets: a.values
-                        .filter((v) => v.value.trim())
-                        .map((v) => ({ iri: v.value, label: resolvedTargetLabels[v.value] || getLocalName(v.value) })),
+                        .map((v) => v.value)
+                        .filter((value) => value.trim())
+                        .filter((value) => !reviewDetail || reviewDetail.iris("relationships", [value], a.property_iri).length > 0)
+                        .map((iri) => ({ iri, label: resolvedTargetLabels[iri] || getLocalName(iri) })),
                     };
                   });
 
             const hasRelationships = readRelationships.some((g) => g.targets.length > 0);
-            if (!isEditing && !hasRelationships) return null;
+            if (!isEditing && !hasRelationships && !reviewDetail?.has("relationships")) return null;
 
             return (
               <Section
@@ -1476,26 +1594,75 @@ export function ClassDetailPanel({
                   onNavigateToClass={onNavigateToClass}
                   onSaveNeeded={() => triggerSave()}
                 />
+                {reviewDetail?.rows("relationships")}
                 {renderSuggestionSlot(edgesSuggestions)}
               </Section>
             );
           })()}
 
-          {/* ═══ CHILDREN (LLM suggestions) ═══ */}
-          {canUseLLM && (
-            <Section
-              title="Subclasses"
-              tooltip="Suggest child classes"
-              icon={<Plus className="h-4 w-4" />}
-              headerActions={
-                <SuggestImprovementsButton onRequest={childrenSuggestions.request} isLoading={childrenSuggestions.isLoading} disabled={!classIri} />
-              }
-            >
-              <div className="text-xs text-slate-400 dark:text-slate-500">
-                {classDetail.child_count} existing subclass{classDetail.child_count !== 1 ? "es" : ""}
+          {(canUseLLM || childrenSuggestions.error || siblingsSuggestions.error ||
+            childrenSuggestions.hasBatch || siblingsSuggestions.hasBatch) && (
+            <Section title="Subclasses" icon={<Plus className="h-4 w-4" />}>
+              <div className="flex flex-wrap items-center gap-2">
+                <SuggestImprovementsButton
+                  ref={subclassTrigger}
+                  label="Suggest subclasses"
+                  onRequest={() => { void requestClassSuggestions("children"); }}
+                  isLoading={childrenSuggestions.isLoading}
+                  disabled={!canUseLLM || !!subclassRequestReason}
+                  disabledReason={subclassRequestReason}
+                />
+                <SuggestImprovementsButton
+                  ref={siblingTrigger}
+                  label="Suggest siblings"
+                  onRequest={() => { void requestClassSuggestions("siblings"); }}
+                  isLoading={siblingsSuggestions.isLoading}
+                  disabled={!canUseLLM || !!siblingRequestReason}
+                  disabledReason={siblingRequestReason}
+                />
+                <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                  Batch size
+                  <select
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-slate-900 focus-visible:outline-2 focus-visible:outline-primary-600 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100 dark:focus-visible:outline-primary-400"
+                    value={batchSize}
+                    onChange={(event) => setBatchSize(Number(event.target.value))}
+                  >
+                    <option value={3}>3</option>
+                    <option value={5}>5</option>
+                    <option value={10}>10</option>
+                  </select>
+                </label>
               </div>
-              {renderSuggestionSlot(childrenSuggestions)}
-              {renderSuggestionSlot(siblingsSuggestions)}
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {classDetail.child_count} existing subclass{classDetail.child_count !== 1 ? "es" : ""}
+              </p>
+              <SuggestionBatchReview
+                title={`Suggested subclasses for ${displayLabel}`}
+                parentLabel={displayLabel}
+                review={childrenSuggestions}
+                acceptanceLockedReason={subclassAcceptanceReason}
+                requestLockedReason={classRequestLockedReason}
+                onRequest={() => { void requestClassSuggestions("children"); }}
+                canRequest={canUseLLM ?? false}
+                requestVersion={requestVersions.children}
+                returnFocus={() => returnSuggestionFocus("children")}
+                siblingCount={classDetail.child_count}
+                existingKind="subclass"
+                onMarkDistinct={onMarkDistinct}
+              />
+              <SuggestionBatchReview
+                title={`Suggested siblings of ${displayLabel}`}
+                parentLabel={classDetail.parent_iris.map((iri) => classDetail.parent_labels?.[iri] || getLocalName(iri)).join(", ")}
+                review={siblingsSuggestions}
+                acceptanceLockedReason={siblingAcceptanceReason}
+                requestLockedReason={classRequestLockedReason}
+                onRequest={() => { void requestClassSuggestions("siblings"); }}
+                canRequest={!!canUseLLM && !siblingParentReason}
+                requestVersion={requestVersions.siblings}
+                returnFocus={() => returnSuggestionFocus("siblings")}
+                siblingCount={getExistingSiblingCount}
+                onMarkDistinct={onMarkDistinct}
+              />
             </Section>
           )}
 
@@ -1535,23 +1702,25 @@ export function ClassDetailPanel({
           />
 
           {/* Equivalent Classes (read-only) */}
-          {classDetail.equivalent_iris && classDetail.equivalent_iris.length > 0 && (
+          {(!!classDetail.equivalent_iris?.length || reviewDetail?.has("equivalent")) && (
             <Section title="Equivalent Classes" tooltip="owl:equivalentClass" icon={<Equal className="h-4 w-4" />}>
               <div className="space-y-1">
-                {classDetail.equivalent_iris.map((iri) => (
+                {(reviewDetail?.iris("equivalent", classDetail.equivalent_iris ?? []) ?? classDetail.equivalent_iris ?? []).map((iri) => (
                   <IriLink key={iri} iri={iri} onClick={onNavigateToClass} />
                 ))}
+                {reviewDetail?.rows("equivalent")}
               </div>
             </Section>
           )}
 
           {/* Disjoint Classes (read-only) */}
-          {classDetail.disjoint_iris && classDetail.disjoint_iris.length > 0 && (
+          {(!!classDetail.disjoint_iris?.length || reviewDetail?.has("disjoint")) && (
             <Section title="Disjoint With" tooltip="owl:disjointWith" icon={<Ban className="h-4 w-4" />}>
               <div className="space-y-1">
-                {classDetail.disjoint_iris.map((iri) => (
+                {(reviewDetail?.iris("disjoint", classDetail.disjoint_iris ?? []) ?? classDetail.disjoint_iris ?? []).map((iri) => (
                   <IriLink key={iri} iri={iri} onClick={onNavigateToClass} />
                 ))}
+                {reviewDetail?.rows("disjoint")}
               </div>
             </Section>
           )}
@@ -1624,13 +1793,18 @@ interface SectionProps {
 function Section({ title, tooltip, icon, children, headerActions }: SectionProps) {
   return (
     <div className="flex gap-4 max-md:flex-col max-md:gap-1">
+      {/* The label column is 10rem wide: actions take their own line under the
+          title there, and sit beside the title once the section stacks. */}
       <div
-        className="w-40 shrink-0 flex items-start gap-1.5 pt-1 max-md:w-full"
+        data-section-label=""
+        className="flex w-40 shrink-0 flex-wrap content-start items-center gap-x-1.5 gap-y-0.5 pt-1 max-md:w-full"
         title={tooltip}
       >
         {icon && <span className="text-slate-400 dark:text-slate-500">{icon}</span>}
         <span className="text-xs font-medium text-slate-500 dark:text-slate-400">{title}</span>
-        {headerActions && <span className="ml-auto">{headerActions}</span>}
+        {headerActions && (
+          <span className="flex min-w-0 max-md:ml-auto md:-ml-2.5 md:basis-full">{headerActions}</span>
+        )}
       </div>
       <div className="min-w-0 flex-1">
         {children}

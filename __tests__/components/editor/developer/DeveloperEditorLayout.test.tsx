@@ -1,14 +1,22 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render as renderWithProviders, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { useSelectionStore } from "@/lib/stores/selectionStore";
+
+function render(ui: React.ReactElement) {
+  const client = new QueryClient();
+  return renderWithProviders(ui, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  });
+}
 
 // --- Mocks ---
 
 // PR-5 mounts useLLMGate (session + react-query backed) in the layouts; the
 // gate has its own dedicated tests — here we stub an anonymous/no-access
-// state so the layout renders without Session/QueryClient providers.
+// state so the layout renders without a session provider.
 vi.mock("@/lib/hooks/useLLMGate", () => ({
   useLLMGate: () => ({
     canUseLLM: false,
@@ -505,6 +513,16 @@ describe("DeveloperEditorLayout", () => {
   });
 
   // --- Detail Panel ---
+
+  it("waits for the viewer branch before exposing class rows and omits recent changes", () => {
+    const props = defaultProps({ nodes: [makeNode()], activeBranch: undefined });
+    const { rerender } = render(<DeveloperEditorLayout {...props} />);
+    expect(screen.queryByTestId("class-tree")).toBeNull();
+
+    rerender(<DeveloperEditorLayout {...props} activeBranch="main" />);
+    expect(screen.getByTestId("class-tree")).toBeDefined();
+    expect(screen.queryByRole("switch", { name: "Show recent changes" })).toBeNull();
+  });
 
   it("renders ClassDetailPanel with selectedIri in tree view", () => {
     render(
@@ -1278,7 +1296,7 @@ describe("DeveloperEditorLayout", () => {
 
 
 
-  it("navigates from graph view back to tree via OntologyGraph callback", () => {
+  it("refocuses the graph on a clicked class and stays in graph view", () => {
     const navigateToNode = vi.fn().mockResolvedValue(undefined);
 
     render(
@@ -1296,10 +1314,10 @@ describe("DeveloperEditorLayout", () => {
     // Click the navigate button exposed by dynamic component mock
     fireEvent.click(screen.getByTestId("dynamic-navigate"));
 
-    // Should have switched back to tree and navigated
     expect(navigateToNode).toHaveBeenCalledWith("http://example.org/DynTarget");
-    // Should be back in tree view
-    expect(screen.getByTestId("entity-tab-bar")).not.toBeNull();
+    // Still in graph view: the same control is there to click again.
+    expect(screen.getByTestId("dynamic-navigate")).not.toBeNull();
+    expect(screen.queryByTestId("entity-tab-bar")).toBeNull();
   });
 
   it("navigates from source editor back to tree via onNavigateToClass", async () => {

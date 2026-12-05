@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@radix-ui/react-tooltip";
@@ -54,10 +55,18 @@ const iri = "https://example.test/Person";
 const initialEditorMode = useEditorModeStore.getState();
 const initialSendBeacon = Object.getOwnPropertyDescriptor(navigator, "sendBeacon");
 let llmConfigured: boolean;
+let llmBudgetExhausted: boolean;
+let generationStatus: number;
 let generationBodies: unknown[];
+let generatedDefinition: string | undefined;
+let generatedModel: string | undefined;
 let extraTreeNodes: object[];
 let nestPerson: boolean;
 let classParents: string[];
+let classAnnotations: object[];
+let classDetailReady: Promise<void> | undefined;
+let sourceSaveReady: Promise<void> | undefined;
+let generatedLabel: string;
 let ancestorStatus: number;
 let revisionStatus: number;
 let lintStatus: object | null;
@@ -89,6 +98,12 @@ let anonymousSubmissions: unknown[];
 let savedBodies: unknown[];
 let unexpected: string[];
 const requests: { path: string; method: string; search: string; authorization: string | null; anonymousToken: string | null }[] = [];
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 function mount() {
@@ -140,7 +155,7 @@ async function saveAnonymousProposal() {
 
 async function requestGeneratedChild() {
   llmConfigured = true; mount(); fireEvent.click(await screen.findByText("Person"));
-  fireEvent.click(within(await screen.findByTitle("Suggest child classes")).getByRole("button", { name: "Get LLM suggestions for this section" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Suggest subclasses" }));
   const accept = await screen.findByRole("button", { name: "Accept suggestion" });
   return accept.closest('[role="listitem"]') as HTMLElement;
 }
@@ -164,7 +179,11 @@ beforeEach(() => {
   boundary.syncMonacoValue = null;
   boundary.search = new URLSearchParams(); ancestorStatus = 200; revisionStatus = 200; lintStatus = null; lintIssues = []; extraBranches = [];
   sessionStorage.removeItem("ontokit:branch:route-project");
-  llmConfigured = false; generationBodies = []; extraTreeNodes = []; nestPerson = false; classParents = [];
+  llmConfigured = false; llmBudgetExhausted = false; generationBodies = []; extraTreeNodes = []; nestPerson = false; classParents = [];
+  generationStatus = 200;
+  classAnnotations = [];
+  generatedDefinition = undefined; generatedModel = "fixture-model"; generatedLabel = "Generated child";
+  classDetailReady = undefined; sourceSaveReady = undefined;
   useSuggestionStore.getState().clearAllSuggestions();
   useAnonymousTokenStore.setState({ tokens: {} });
   useAnonymousCreditStore.getState().clearCredit();
@@ -222,8 +241,10 @@ beforeEach(() => {
     if (path.endsWith('/ontology/classes/' + encodeURIComponent(iri))) {
       // The API serves no project-scoped class write (alea#56); any non-GET here is a regression.
       if (init?.method && init.method !== 'GET') { unexpected.push(init.method + ' ' + path); return json({ detail: 'Method Not Allowed' }, 405); }
-      return json({ iri, labels: [{ value: 'Person', lang: 'en' }], comments: [], parent_iris: classParents, parent_labels: {}, annotations: [], deprecated: false, equivalent_iris: [], disjoint_iris: [], child_count: 0, instance_count: 0, is_defined: true });
+      if (classDetailReady) await classDetailReady;
+      return json({ iri, labels: [{ value: 'Person', lang: 'en' }], comments: [], parent_iris: classParents, parent_labels: {}, annotations: classAnnotations, deprecated: false, equivalent_iris: [], disjoint_iris: [], child_count: 0, instance_count: 0, is_defined: true });
     }
+    if (path.endsWith("/ontology/classes/" + encodeURIComponent("https://example.test/OldParent"))) return json({ parent_iris: [] });
     if (path.endsWith("/ontology/classes/" + encodeURIComponent("https://example.test/Sibling"))) return json({ iri: "https://example.test/Sibling", labels: [{ value: "Sibling", lang: "en" }], comments: [], parent_iris: [], parent_labels: {}, annotations: [], deprecated: false, equivalent_iris: [], disjoint_iris: [], child_count: 0, instance_count: 0, is_defined: true });
     if (path.endsWith("/ontology/classes/" + encodeURIComponent("https://example.test/Generated"))) return json({ iri: "https://example.test/Generated", labels: [{ value: "Generated child", lang: "en" }], comments: [], parent_iris: [iri], parent_labels: { [iri]: "Person" }, annotations: [], deprecated: false, equivalent_iris: [], disjoint_iris: [], child_count: 0, instance_count: 0, is_defined: true });
     if (path.endsWith("/ontology/classes/" + encodeURIComponent("https://example.test/Child"))) return json({ detail: "Not persisted yet" }, 404);
@@ -238,10 +259,12 @@ beforeEach(() => {
     if (path.endsWith("/branch-preference") || path.endsWith("/suggestion-session/discard")) return new Response(null, { status: 204 });
     if (path.endsWith("/lint/status")) return json(lintStatus);
     if (path.endsWith("/llm/generate-suggestions")) {
-      generationBodies.push(JSON.parse(String(init?.body)));
-      return json({ suggestions: [{ iri: "https://example.test/Generated", label: "Generated child", suggestion_type: "children", provenance: "llm-proposed", model: "fixture-model", prompt_template: "children", validation_errors: [], duplicate_verdict: "pass", duplicate_candidates: [] }], input_tokens: 10, output_tokens: 20 });
+      const body = JSON.parse(String(init?.body));
+      generationBodies.push(body);
+      if (generationStatus !== 200) return json({ detail: "Generation failed" }, generationStatus);
+      return json({ suggestions: [{ iri: "https://example.test/Generated", label: generatedLabel, definition: generatedDefinition, suggestion_type: body.suggestion_type, provenance: "llm-proposed", model: generatedModel, prompt_template: body.suggestion_type, validation_errors: [], duplicate_verdict: "pass", duplicate_candidates: [] }], input_tokens: 10, output_tokens: 20 });
     }
-    if (path.endsWith("/llm/status")) return json({ configured: llmConfigured });
+    if (path.endsWith("/llm/status")) return json({ configured: llmConfigured, budget_exhausted: llmBudgetExhausted });
     if (path === "/api/v1/pr-party/me") return json({ is_reviewer: false });
     if (path.endsWith("/suggestions/pending")) return json({ items: [] });
     if (path.endsWith("/branches")) return json({ items: [{ name: "main", is_current: true }, ...extraBranches], current_branch: "main", default_branch: "main" });
@@ -249,6 +272,7 @@ beforeEach(() => {
     if (path.endsWith("/revisions/file")) return sourceStatus === 200 ? json({ content: sourceContent, revision: sourceRevision, filename: "ontology.ttl" }) : json({ detail: "Source unavailable" }, sourceStatus);
     if (path.endsWith("/source")) {
       savedBodies.push(JSON.parse(String(init?.body)));
+      if (sourceSaveReady) await sourceSaveReady;
       if (saveStatus === 403) return json({ detail: "Save refused" }, 403);
       if (saveStatus === 200) { sourceContent = (savedBodies.at(-1) as { content: string }).content; sourceRevision = "saved-commit"; deleted ||= !/^ex:Person\s/m.test(sourceContent); }
       return saveStatus === 409
@@ -282,6 +306,378 @@ afterEach(() => {
   expect(unexpected, JSON.stringify(unexpected)).toEqual([]);
 });
 
+async function openBulkPreflight() {
+  const parent = await screen.findByRole("treeitem", { name: /Old parent/ });
+  if (parent.getAttribute("aria-expanded") !== "true") fireEvent.doubleClick(parent);
+  await screen.findByRole("treeitem", { name: /^Person$/ });
+  fireEvent.contextMenu(parent);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Suggest subclasses for each subclass…" }));
+  return screen.findByRole("button", { name: "Generate for 1 class" });
+}
+
+async function openBulkReview() {
+  fireEvent.click(await openBulkPreflight());
+  const review = await screen.findByRole("region", { name: "Bulk expansion review" });
+  fireEvent.click(await within(review).findByRole("button", { name: /Person.*Done/ }));
+  return review;
+}
+
+describe("editor review actions", () => {
+  it.each([false, true])("keeps a Source draft and a class committed from bulk review (left Source: %s)", async leaveSource => {
+    llmConfigured = true;
+    nestPerson = true;
+    mount();
+    const review = await openBulkReview();
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    const input = await screen.findByRole("textbox", { name: "Turtle source boundary" });
+    const draft = originalSource + "\n# unsaved comment";
+    fireEvent.change(input, { target: { value: draft } });
+    if (leaveSource) fireEvent.click(screen.getByRole("button", { name: "Tree" }));
+    fireEvent.click(within(review).getByRole("button", { name: "Accept suggestion" }));
+    await within(review).findByText("Accepted");
+    if (leaveSource) fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    expect((await screen.findByRole("textbox", { name: "Turtle source boundary" }) as HTMLTextAreaElement).value).toBe(draft);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const dialog = screen.queryByRole("dialog", { name: "Save Changes" });
+    if (dialog) {
+      fireEvent.change(within(dialog).getByPlaceholderText("Describe your changes..."), { target: { value: "Save comment" } });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save & Commit" }));
+    }
+    await screen.findByText("A newer source revision is available.");
+    expect(savedBodies).toHaveLength(1);
+    expect(sourceContent).toContain("Generated");
+    expect((screen.getByRole("textbox", { name: "Turtle source boundary" }) as HTMLTextAreaElement).value).toBe(draft);
+  });
+
+  it("blocks a stale commit if bulk acceptance finishes while the Source commit dialog is open", async () => {
+    llmConfigured = true;
+    nestPerson = true;
+    const pending = deferred();
+    sourceSaveReady = pending.promise;
+    mount();
+    const bulk = await openBulkReview();
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    const input = await screen.findByRole("textbox", { name: "Turtle source boundary" }) as HTMLTextAreaElement;
+    const draft = originalSource + "\n# keep my edit";
+    fireEvent.change(input, { target: { value: draft } });
+    fireEvent.click(within(bulk).getByRole("button", { name: "Accept suggestion" }));
+
+    let dialog: HTMLElement;
+    try {
+      await waitFor(() => expect(savedBodies).toHaveLength(1));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      dialog = await screen.findByRole("dialog", { name: "Save Changes" });
+    } finally {
+      await act(async () => pending.resolve());
+    }
+    expect(within(bulk).getByText("Accepted")).toBeDefined();
+    fireEvent.change(within(dialog).getByPlaceholderText("Describe your changes..."), { target: { value: "Save comment" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save & Commit" }));
+    await screen.findByText("A newer source revision is available.");
+    expect(input.value).toBe(draft);
+    expect(savedBodies).toHaveLength(1);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Source Editor" })));
+  });
+
+  describe.each(["standard", "developer"] as const)("%s layout", mode => {
+    beforeEach(() => {
+      useEditorModeStore.getState().setEditorMode(mode);
+      llmConfigured = true;
+    });
+
+    it("explains a signed-in viewer's AI access lock before the class creation lock in the tree menu", async () => {
+      vi.stubEnv("NEXT_PUBLIC_AUTH_MODE", "optional");
+      projectResponse = { ...projectResponse, user_role: "viewer", is_public: true };
+      trustCapabilities = { tier: "contributor", can_mint_entities: false, accepted_count: 0, promotion_threshold: 3 };
+      mount();
+      const person = await screen.findByRole("treeitem", { name: /^Person$/ });
+      await waitFor(() => {
+        expect(client.getQueryData(["trust-capabilities", "route-project", "reader@example.test"])).toEqual(trustCapabilities);
+        expect(client.getQueryData(["llm-status", "route-project", "reader@example.test"])).toMatchObject({ configured: true });
+      });
+      fireEvent.contextMenu(person);
+
+      const menu = await screen.findByRole("menu");
+      const reason = "Your project role does not allow AI suggestions.";
+      expect.soft(within(menu).queryByText(reason)).not.toBeNull();
+      for (const label of ["Suggest Subclasses", "Suggest Siblings", "Suggest subclasses for each subclass…"]) {
+        const item = within(menu).getByRole("menuitem", { name: label });
+        expect.soft(item.getAttribute("aria-disabled"), label).toBe("true");
+        expect.soft(document.getElementById(item.getAttribute("aria-describedby") ?? "")?.textContent, label)
+          .toBe(reason);
+      }
+    });
+
+    it("explains a reached AI spending limit before the class creation lock on existing class suggestion controls", async () => {
+      generationStatus = 500;
+      mount();
+      fireEvent.click(await screen.findByText("Person"));
+      fireEvent.click(await screen.findByRole("button", { name: "Suggest subclasses" }));
+      await screen.findByRole("button", { name: "Retry" });
+
+      trustCapabilities = { tier: "contributor", can_mint_entities: false, accepted_count: 0, promotion_threshold: 3 };
+      await act(async () => { await client.invalidateQueries({ queryKey: ["trust-capabilities"] }); });
+      await screen.findByRole("button", {
+        name: "Retry",
+        description: "Creating new entries requires trusted status — 3 more accepted suggestions to go (3 in total).",
+      });
+      llmBudgetExhausted = true;
+      await act(async () => { await client.invalidateQueries({ queryKey: ["llm-status"] }); });
+      const reason = "This project's AI spending limit has been reached. Ask a project admin to review it.";
+      const banner = await screen.findByText(/Manual suggestions continue to work/);
+      expect.soft(banner.textContent).toContain(reason);
+
+      for (const label of ["Suggest subclasses", "Suggest siblings", "Retry"]) {
+        const button = screen.getByRole("button", { name: label });
+        expect.soft(button.hasAttribute("disabled") || button.getAttribute("aria-disabled") === "true", label).toBe(true);
+        expect.soft(document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent, label)
+          .toBe(reason);
+      }
+
+      fireEvent.contextMenu(screen.getByRole("treeitem", { name: /^Person$/ }));
+      const menu = await screen.findByRole("menu");
+      expect(within(menu).queryByText(reason)).not.toBeNull();
+    });
+
+    it.each(["untrusted", "failed resume", "writable"] as const)("gates class generation and acceptance for a %s suggester", async state => {
+      projectResponse = { ...projectResponse, user_role: "suggester" };
+      trustCapabilities = { ...trustCapabilities, tier: "trusted" };
+      nestPerson = true;
+      classParents = ["https://example.test/OldParent"];
+      classAnnotations = [
+        { property_iri: "http://www.w3.org/2004/02/skos/core#definition", values: [{ value: "A person", lang: "en" }] },
+        { property_iri: "http://www.w3.org/2000/01/rdf-schema#seeAlso", values: [{ value: "https://example.test/Generated" }] },
+      ];
+      const { rerender } = mount();
+      const bulk = await openBulkReview();
+      if (state === "untrusted") {
+        trustCapabilities = { tier: "contributor", can_mint_entities: false, accepted_count: 0, promotion_threshold: 3 };
+        await act(async () => { await client.invalidateQueries({ queryKey: ["trust-capabilities"] }); });
+      } else if (state === "failed resume") {
+        boundary.search = new URLSearchParams({ resumeSession: "suggestion-session", branch: "main" });
+        rerender(<EditorPage />);
+        await screen.findByText(/The editor is read-only/);
+      }
+      const person = screen.getByRole("treeitem", { name: /^Person$/ });
+      fireEvent.click(within(person).getByText("Person"));
+      const detail = await screen.findByRole("region", { name: "Suggested subclasses for Person" });
+      const reason = state === "untrusted"
+        ? "Creating new entries requires trusted status — 3 more accepted suggestions to go (3 in total)."
+        : "This suggestion session is read-only. Return to My Suggestions to try again.";
+
+      for (const region of [bulk, detail]) {
+        const buttons = [
+          within(region).getByRole("button", { name: "Accept suggestion" }),
+          within(region).getByRole("button", { name: "Edit suggestion before accepting" }),
+          within(region).getByRole("button", { name: /^Accept all/ }),
+        ] as HTMLButtonElement[];
+        buttons.forEach(button => expect(button.disabled).toBe(state !== "writable"));
+        if (state !== "writable") {
+          expect(within(region).getByText(reason)).toBeDefined();
+          buttons.forEach(button => fireEvent.click(button));
+        }
+      }
+
+      for (const label of ["Suggest subclasses", "Suggest siblings"]) {
+        const button = screen.getByRole("button", { name: label }) as HTMLButtonElement;
+        expect.soft(button.getAttribute("aria-disabled"), label).toBe(state === "writable" ? null : "true");
+        if (state === "writable") expect(button.disabled).toBe(false);
+      }
+      expect(generationBodies).toHaveLength(1);
+
+      if (state === "writable") {
+        fireEvent.click(within(detail).getByRole("button", { name: "Accept suggestion" }));
+        await within(detail).findByText("Accepted");
+        expect(suggestionBodies).toHaveLength(1);
+      } else {
+        expect(suggestionBodies).toEqual([]);
+        expect(requests.some(request => request.path.endsWith("/suggestions/sessions") && request.method === "POST")).toBe(false);
+        const parent = screen.getByRole("treeitem", { name: /Old parent/ });
+        fireEvent.contextMenu(parent);
+        const menu = await screen.findByRole("menu");
+        for (const label of ["Suggest Subclasses", "Suggest Siblings", "Suggest subclasses for each subclass…"]) {
+          const item = within(menu).getByRole("menuitem", { name: label });
+          expect.soft(item.getAttribute("aria-disabled"), label).toBe("true");
+          expect.soft(document.getElementById(item.getAttribute("aria-describedby") ?? "")?.textContent, label).toBe(reason);
+          if (item.getAttribute("aria-disabled") === "true") fireEvent.click(item);
+        }
+        expect(generationBodies).toHaveLength(1);
+        fireEvent.keyDown(menu, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+        for (const label of ["Suggest subclasses", "Suggest siblings"]) {
+          const button = screen.getByRole("button", { name: label, description: reason });
+          fireEvent.click(button);
+        }
+        expect(generationBodies).toHaveLength(1);
+
+        for (const [section, suggestionType] of [
+          ["Definition", "annotations"], ["Parent(s)", "parents"], ["Relationship(s)", "edges"],
+        ]) {
+          const header = screen.getByText(section).closest("[data-section-label]") as HTMLElement;
+          const button = within(header).getByRole("button", { name: "Get LLM suggestions for this section" }) as HTMLButtonElement;
+          expect(button.disabled).toBe(false);
+          expect(button.getAttribute("aria-disabled")).toBeNull();
+          fireEvent.click(button);
+          await waitFor(() => expect(generationBodies).toContainEqual(expect.objectContaining({ suggestion_type: suggestionType })));
+        }
+      }
+    });
+
+    it("disables open bulk confirmation and existing retries if class creation becomes locked", async () => {
+      projectResponse = { ...projectResponse, user_role: "suggester" };
+      nestPerson = true;
+      generationStatus = 500;
+      mount();
+      fireEvent.click(await openBulkPreflight());
+      const bulk = await screen.findByRole("region", { name: "Bulk expansion review" });
+      fireEvent.click(await within(bulk).findByRole("button", { name: /Person.*Failed/ }));
+      fireEvent.click(within(screen.getByRole("treeitem", { name: /^Person$/ })).getByText("Person"));
+      fireEvent.click(await screen.findByRole("button", { name: "Suggest subclasses" }));
+      const detail = await screen.findByRole("region", { name: "Suggested subclasses for Person" });
+      for (const region of [bulk, detail]) {
+        expect(within(region).getByRole("button", { name: "Retry" }).hasAttribute("disabled")).toBe(false);
+      }
+      expect((await openBulkPreflight()).hasAttribute("disabled")).toBe(false);
+
+      trustCapabilities = { tier: "contributor", can_mint_entities: false, accepted_count: 0, promotion_threshold: 3 };
+      await act(async () => { await client.invalidateQueries({ queryKey: ["trust-capabilities"] }); });
+      const reason = "Creating new entries requires trusted status — 3 more accepted suggestions to go (3 in total).";
+      const dialog = within(screen.getByRole("dialog", { name: "Suggest subclasses for each subclass" }));
+      const generate = await dialog.findByRole("button", { name: "Generate for 1 class", description: reason });
+      expect(generate.hasAttribute("disabled")).toBe(true);
+      fireEvent.click(generate);
+      fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+      for (const region of [bulk, detail]) {
+        const retry = await within(region).findByRole("button", { name: "Retry", description: reason });
+        expect(retry.hasAttribute("disabled")).toBe(true);
+        fireEvent.click(retry);
+      }
+      expect(generationBodies).toHaveLength(2);
+    });
+
+    it("drops a pending tree request when leaving and revisiting the class", async () => {
+      const pending = deferred();
+      classDetailReady = pending.promise;
+      extraTreeNodes = [{ iri: "https://example.test/Sibling", label: "Sibling", child_count: 0 }];
+      mount();
+      const person = await screen.findByText("Person");
+      fireEvent.contextMenu(person);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Suggest Subclasses" }));
+      fireEvent.click(screen.getByText("Sibling"));
+      await screen.findByRole("button", { name: "Suggest subclasses" });
+      fireEvent.click(screen.getByText("Person"));
+      await act(async () => pending.resolve());
+      await screen.findByRole("button", { name: "Suggest subclasses" });
+      expect(generationBodies).toEqual([]);
+    });
+
+    it("explains why the tree cannot regenerate while a subclass acceptance is saving", async () => {
+      const pending = deferred();
+      sourceSaveReady = pending.promise;
+      const card = await requestGeneratedChild();
+      fireEvent.click(within(card).getByRole("button", { name: "Accept suggestion" }));
+      await waitFor(() => expect(savedBodies).toHaveLength(1));
+
+      fireEvent.contextMenu(screen.getByRole("treeitem", { name: /^Person$/ }));
+      try {
+        const menu = await screen.findByRole("menu");
+        const request = within(menu).getByRole("menuitem", { name: "Suggest Subclasses" });
+        expect(request.getAttribute("aria-disabled")).toBe("true");
+        expect(within(menu).getByText(/wait .*suggestion.* finish/i)).toBeDefined();
+        fireEvent.click(request);
+        expect(generationBodies).toHaveLength(1);
+        expect(document.activeElement).not.toBe(screen.getByText("Suggested subclasses for Person"));
+      } finally {
+        await act(async () => pending.resolve());
+      }
+      await within(card).findByText("Accepted");
+    });
+
+    it.each([["multiple parents", ["https://example.test/First", "https://example.test/Second"]],
+      ["owl:Thing", ["http://www.w3.org/2002/07/owl#Thing"]]] as const)(
+      "uses asserted parents for sibling eligibility in the tree and details (%s)", async (parentKind, parents) => {
+        classParents = [...parents];
+        mount();
+        fireEvent.click(await screen.findByText("Person"));
+        const detail = await screen.findByRole("button", { name: "Suggest siblings" });
+        const allowed = parentKind === "owl:Thing";
+        if (!allowed) fireEvent.click(detail);
+        expect(generationBodies).toEqual([]);
+        expect(detail.getAttribute("aria-disabled")).toBe(allowed ? null : "true");
+        fireEvent.contextMenu(screen.getByRole("treeitem", { name: /^Person$/ }));
+        const menu = await screen.findByRole("menuitem", { name: "Suggest Siblings" });
+        if (allowed) {
+          await waitFor(() => expect(menu.getAttribute("aria-disabled")).toBeNull());
+          fireEvent.click(menu);
+          await waitFor(() => expect(generationBodies).toEqual([expect.objectContaining({ suggestion_type: "siblings", class_iri: iri })]));
+        } else {
+          await waitFor(() => expect(screen.getAllByText(/multiple parents/).length).toBeGreaterThan(1));
+          expect(menu.getAttribute("aria-disabled")).toBe("true");
+          fireEvent.click(menu);
+          expect(generationBodies).toEqual([]);
+        }
+      },
+    );
+
+    it("returns focus to a visible control when bulk review closes outside the tree", async () => {
+      nestPerson = true;
+      if (mode === "standard") {
+        vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(width < 48rem)", addEventListener() {}, removeEventListener() {} }));
+        vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+      }
+      mount();
+      const review = await openBulkReview();
+      let target: HTMLElement;
+      if (mode === "developer") {
+        target = screen.getByRole("button", { name: "Source" });
+        fireEvent.click(target);
+        await screen.findByRole("textbox", { name: "Turtle source boundary" });
+      } else {
+        fireEvent.click(within(screen.getByRole("treeitem", { name: /^Person$/ })).getByText("Person"));
+        target = screen.getByTestId("mobile-back-to-tree");
+      }
+      const close = within(review).getByRole("button", { name: "Close review" });
+      await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+      close.focus();
+      await userEvent.keyboard("{Enter}");
+      expect(screen.queryByRole("region", { name: "Bulk expansion review" })).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(target));
+    });
+  });
+
+  it("keeps the bulk batch while acceptance is saving and identifies later replacements", async () => {
+    llmConfigured = true;
+    nestPerson = true;
+    const pending = deferred();
+    sourceSaveReady = pending.promise;
+    mount();
+    const bulk = await openBulkReview();
+    fireEvent.click(within(screen.getByRole("treeitem", { name: /^Person$/ })).getByText("Person"));
+    const trigger = await screen.findByRole("button", { name: "Suggest subclasses" });
+    fireEvent.click(within(bulk).getByRole("button", { name: "Accept suggestion" }));
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+
+    generatedLabel = "Replacement child";
+    try {
+      await act(async () => { fireEvent.click(trigger); });
+      expect(generationBodies).toHaveLength(1);
+    } finally {
+      await act(async () => pending.resolve());
+    }
+    await within(bulk).findByText("Accepted");
+    expect(savedBodies).toHaveLength(1);
+    expect(within(bulk).queryByText(/list changed/)).toBeNull();
+
+    await waitFor(() => expect(trigger.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(trigger);
+    const detail = await screen.findByRole("region", { name: "Suggested subclasses for Person" });
+    await within(detail).findByText("Replacement child");
+    expect(within(bulk).queryByText("Replacement child")).toBeNull();
+    expect(within(bulk).getByText(/newer batch.*class/i)).toBeDefined();
+  });
+});
+
 // Disabled mode permits public proposals, never direct edits without a bearer.
 describe("disabled-mode editor refuses direct writes", () => {
   it.each(["owner", "editor"])("offers proposals and no direct mutation controls for an anonymous API %s", async role => {
@@ -292,7 +688,7 @@ describe("disabled-mode editor refuses direct writes", () => {
     mount(); fireEvent.click(await screen.findByText("Person"));
     expect(await screen.findByRole("button", { name: "Propose Edit" })).toBeTruthy();
     expect(screen.queryByPlaceholderText("Label text")).toBeNull();
-    expect(screen.queryByTitle("Suggest child classes")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Suggest subclasses" })).toBeNull();
     fireEvent.keyDown(document, { key: "n", ctrlKey: true });
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.contextMenu(screen.getByRole("treeitem", { name: /Person/ }));
@@ -738,9 +1134,9 @@ describe('editor route real tree actions and keyboard orchestration', () => {
 
   it.each([200, 403, 409])("persists a generated child through generation, acceptance and revision-guarded source (HTTP %i)", async status => {
     llmConfigured = true; saveStatus = status;
+    generatedDefinition = 'A person described as "eligible".\nUsed for review.';
     mount(); fireEvent.click(await screen.findByText("Person"));
-    const section = await screen.findByTitle("Suggest child classes");
-    fireEvent.click(within(section).getByRole("button", { name: "Get LLM suggestions for this section" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest subclasses" }));
     fireEvent.click(await screen.findByRole("button", { name: "Accept suggestion" }));
     await waitFor(() => expect(savedBodies).toHaveLength(1));
     expect(generationBodies).toEqual([{ class_iri: iri, branch: "main", suggestion_type: "children", batch_size: 5 }]);
@@ -748,6 +1144,7 @@ describe('editor route real tree actions and keyboard orchestration', () => {
     expect(savedBodies[0]).toMatchObject({ base_revision: "base-commit", commit_message: 'Add generated class "Generated child"' });
     const triples = parseBlockTriples(payload.content, "https://example.test/Generated");
     expect(triples).toContainEqual({ predicate: "http://www.w3.org/2000/01/rdf-schema#subClassOf", object: { type: "iri", value: iri } });
+    expect(triples).toContainEqual({ predicate: "http://www.w3.org/2004/02/skos/core#definition", object: { type: "literal", value: generatedDefinition, lang: "en" } });
     expect(triples?.some(t => t.predicate === "http://www.w3.org/ns/prov#wasGeneratedBy")).toBe(true);
     expect(parseBlockTriples(payload.content, iri)).toEqual(parseBlockTriples(originalSource, iri));
     const key = storeKey({ projectId: "route-project", branch: "main" }, iri, "children");
@@ -758,6 +1155,25 @@ describe('editor route real tree actions and keyboard orchestration', () => {
       else await screen.findByText(/Save refused/);
       expect(screen.queryByRole("treeitem", { name: /Generated child/ })).toBeNull();
     }
+  });
+
+  it("persists an edited sibling definition when the generation response omits the model", async () => {
+    llmConfigured = true;
+    generatedDefinition = "Original definition.";
+    generatedModel = undefined;
+    const parent = "https://example.org/Agent";
+    classParents = [parent];
+    mount(); fireEvent.click(await screen.findByText("Person"));
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest siblings" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit suggestion before accepting" }));
+    const definition = await screen.findByRole("textbox", { name: "Suggested definition" });
+    fireEvent.change(definition, { target: { value: "Edited definition." } });
+    fireEvent.click(screen.getByRole("button", { name: /^Accept$/ }));
+    await waitFor(() => expect(savedBodies).toHaveLength(1));
+    const triples = parseBlockTriples((savedBodies[0] as { content: string }).content, "https://example.test/Generated");
+    expect(triples).toContainEqual({ predicate: "http://www.w3.org/2000/01/rdf-schema#subClassOf", object: { type: "iri", value: parent } });
+    expect(triples).toContainEqual({ predicate: "http://www.w3.org/2004/02/skos/core#definition", object: { type: "literal", value: "Edited definition.", lang: "en" } });
+    expect(triples?.some(t => t.predicate === "http://www.w3.org/ns/prov#wasGeneratedBy")).toBe(false);
   });
 
   it.each([
@@ -805,7 +1221,7 @@ describe('editor route real tree actions and keyboard orchestration', () => {
     if (outcome === "empty") sourceContent = "   ";
     else sourceStatus = 403;
     mount(); fireEvent.click(await screen.findByText("Person"));
-    fireEvent.click(within(await screen.findByTitle("Suggest child classes")).getByRole("button", { name: "Get LLM suggestions for this section" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Suggest subclasses" }));
     fireEvent.click(await screen.findByRole("button", { name: "Accept suggestion" }));
     await screen.findByText(outcome === "empty" ? /ontology source is empty/ : /Could not accept this suggestion.*Source unavailable/);
     expect(savedBodies).toEqual([]);
@@ -987,7 +1403,9 @@ describe('editor route real tree actions and keyboard orchestration', () => {
       expect(savedBodies).toEqual([]); expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
     } else {
       expect(savedBodies).toHaveLength(1);
-      expect(parseBlockTriples((savedBodies[0] as { content: string }).content, "https://example.test/Generated")).toContainEqual({ predicate: "http://www.w3.org/2000/01/rdf-schema#label", object: { type: "literal", value: key === "e" ? "Keyboard child" : "Generated child", lang: "en" } });
+      const triples = parseBlockTriples((savedBodies[0] as { content: string }).content, "https://example.test/Generated");
+      expect(triples).toContainEqual({ predicate: "http://www.w3.org/2000/01/rdf-schema#label", object: { type: "literal", value: key === "e" ? "Keyboard child" : "Generated child", lang: "en" } });
+      expect(triples?.some(t => t.predicate === "http://www.w3.org/2004/02/skos/core#definition")).toBe(false);
     }
   });
 

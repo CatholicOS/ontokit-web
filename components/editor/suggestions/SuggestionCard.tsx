@@ -20,9 +20,12 @@ export interface SuggestionCardProps {
   item: StoredSuggestion;
   onAccept: () => void;
   onReject: () => void;
-  onEdit: (editedValue: string) => void;
+  onEdit: (editedValue: string, editedDefinition?: string) => void;
+  showDefinition?: boolean;
   onMarkDistinct?: (candidate: DuplicateCandidate, reason: string) => Promise<void>;
+  batchIris?: ReadonlySet<string>;
   disabled?: boolean;
+  acceptanceLocked?: boolean;
   busy?: boolean;
 }
 
@@ -36,28 +39,45 @@ function confidenceBadgeClass(confidence: number): string {
   return "text-red-700 bg-red-100 dark:text-red-400 dark:bg-red-900/20";
 }
 
+function normalizeLabel(label: string) {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
 export function SuggestionCard({
   item,
   onAccept,
   onReject,
   onEdit,
+  showDefinition,
   onMarkDistinct,
+  batchIris,
   disabled,
+  acceptanceLocked,
   busy,
 }: SuggestionCardProps) {
   const [isEditing, setIsEditing] = useState(false);
   const [editValue, setEditValue] = useState("");
+  const [editDefinition, setEditDefinition] = useState("");
+  const [duplicateEditError, setDuplicateEditError] = useState(false);
   const [distinctCandidate, setDistinctCandidate] = useState<DuplicateCandidate | null>(null);
   const [distinctReason, setDistinctReason] = useState("");
   const [distinctError, setDistinctError] = useState<string | null>(null);
   const [isMarkingDistinct, setIsMarkingDistinct] = useState(false);
   const distinctReasonId = useId();
+  const labelId = useId();
+  const editErrorId = useId();
 
   const suggestion = item.suggestion;
   const isBlocked = suggestion.duplicate_verdict === "block";
   const isWarned = suggestion.duplicate_verdict === "warn";
+  const leadCandidate = suggestion.duplicate_candidates[0];
+  const exactDuplicate = isBlocked && leadCandidate?.score === 1 &&
+    (suggestion.suggestion_type === "children" || suggestion.suggestion_type === "siblings")
+    ? leadCandidate : undefined;
+  const repeatsBatch = exactDuplicate && batchIris?.has(exactDuplicate.iri);
   const confidence = suggestion.confidence;
   const isUserEdited = suggestion.provenance === "user-edited-from-llm";
+  const isAccepted = item.status === "accepted";
 
   // Provenance attribution surfaced on the sparkle icon (full badge UI ships
   // with the reviewer tools; here every suggestion still declares its origin).
@@ -79,29 +99,33 @@ export function SuggestionCard({
   const displayText = suggestion.property_iri
     ? (suggestion.value ?? suggestion.label)
     : suggestion.label;
+  const hasDefinition = showDefinition && !!suggestion.definition;
+  const displayedDefinition = item.editedDefinition ?? suggestion.definition;
 
   const handleEditClick = useCallback(() => {
     setEditValue(item.editedValue ?? displayText);
+    setEditDefinition(displayedDefinition ?? "");
+    setDuplicateEditError(false);
     setIsEditing(true);
-  }, [item.editedValue, displayText]);
+  }, [item.editedValue, displayText, displayedDefinition]);
 
   const handleAcceptEdit = useCallback(() => {
+    if (busy || acceptanceLocked) return;
     if (isInvalid) {
       setIsEditing(false);
       return;
     }
-    // M-5: the edit flow (onEdit) bypasses the plain Accept button's
-    // `disabled || isBlocked` guard. If this suggestion is a blocked duplicate
-    // and the text was NOT changed, committing would silently accept the
-    // duplicate — so refuse. If the text changed, the duplicate was resolved
-    // by editing and we allow the commit (the store re-flags provenance).
-    if (isBlocked && editValue === displayText) {
-      setIsEditing(false);
+    const editedLabel = exactDuplicate ? normalizeLabel(editValue) : editValue;
+    const originalLabel = exactDuplicate ? normalizeLabel(displayText) : displayText;
+    const matchesCandidate = exactDuplicate && editedLabel === normalizeLabel(exactDuplicate.label);
+    if (isBlocked && (editedLabel === originalLabel || matchesCandidate || (exactDuplicate && !editedLabel))) {
+      setDuplicateEditError(true);
       return;
     }
-    onEdit(editValue);
+    if (hasDefinition) onEdit(editValue, editDefinition);
+    else onEdit(editValue);
     setIsEditing(false);
-  }, [editValue, onEdit, isBlocked, isInvalid, displayText]);
+  }, [editValue, editDefinition, hasDefinition, onEdit, isBlocked, isInvalid, displayText, exactDuplicate, busy, acceptanceLocked]);
 
   const handleDiscardEdit = useCallback(() => {
     setIsEditing(false);
@@ -139,8 +163,10 @@ export function SuggestionCard({
       role="listitem"
       tabIndex={0}
       className={cn(
-        "flex items-start gap-2 rounded-md border border-dashed border-slate-200 bg-slate-50 px-3 py-2",
-        "dark:border-slate-700 dark:bg-slate-800/50",
+        "flex items-start gap-2 rounded-md border px-3 py-2",
+        isAccepted
+          ? "border-solid border-green-200 bg-green-50/60 dark:border-green-900 dark:bg-green-900/10"
+          : "border-dashed border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800/50",
         "hover:border-solid hover:border-slate-300 hover:shadow-sm",
         "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500/50 focus-visible:ring-inset",
         "transition-colors duration-200"
@@ -157,8 +183,14 @@ export function SuggestionCard({
         {isEditing ? (
           <input
             type="text"
+            aria-label="Suggested label"
+            aria-invalid={duplicateEditError || undefined}
+            aria-describedby={duplicateEditError ? editErrorId : undefined}
             value={editValue}
-            onChange={(e) => setEditValue(e.target.value)}
+            onChange={(e) => {
+              setEditValue(e.target.value);
+              setDuplicateEditError(false);
+            }}
             autoFocus
             className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-sm focus:border-primary-500 focus:outline-hidden focus:ring-1 focus:ring-primary-500 dark:border-slate-600 dark:bg-slate-700 dark:text-white"
             onKeyDown={(e) => {
@@ -167,7 +199,7 @@ export function SuggestionCard({
             }}
           />
         ) : (
-          <span className="text-sm text-slate-700 dark:text-slate-300">
+          <span id={labelId} className="text-sm text-slate-700 dark:text-slate-300">
             {item.editedValue ?? displayText}
             {isUserEdited && (
               <span className="ml-1.5 text-xs italic text-slate-400 dark:text-slate-500">
@@ -177,12 +209,42 @@ export function SuggestionCard({
           </span>
         )}
 
+        {isEditing && duplicateEditError && (
+          <p id={editErrorId} role="alert" className="mt-1 text-xs text-red-600 dark:text-red-400">
+            Change the label before accepting this suggestion.
+          </p>
+        )}
+
+        {hasDefinition && (isEditing ? (
+          <textarea
+            aria-label="Suggested definition"
+            value={editDefinition}
+            onChange={(event) => setEditDefinition(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Escape") handleDiscardEdit(); }}
+            rows={2}
+            className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-primary-500 focus:outline-hidden focus:ring-1 focus:ring-primary-500 dark:border-slate-600 dark:bg-slate-700 dark:text-white"
+          />
+        ) : displayedDefinition && (
+          <p className="mt-0.5 break-words text-xs text-slate-600 dark:text-slate-300">
+            {displayedDefinition}
+          </p>
+        ))}
+
         {/* Duplicate warning and explicit false-positive action */}
-        {(isBlocked || isWarned) && !isEditing && (
+        {(isBlocked || isWarned) && !isEditing && !isAccepted && (
           <div className="mt-1.5 space-y-1.5">
             <span className="text-xs font-medium text-amber-700 dark:text-amber-400">
-              {isBlocked ? "Likely duplicate" : "Similar entity may already exist"}
+              {exactDuplicate
+                ? repeatsBatch
+                  ? `Duplicate of another suggestion in this batch, “${exactDuplicate.label}”`
+                  : `Duplicate of existing class “${exactDuplicate.label}”`
+                : isBlocked ? "Likely duplicate" : "Similar entity may already exist"}
             </span>
+            {exactDuplicate && (
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Edit the label to make it distinct, or reject this suggestion.
+              </p>
+            )}
             {suggestion.duplicate_candidates.slice(0, 3).map((c) => (
               <div
                 key={`${c.iri}::${c.branch ?? ""}`}
@@ -191,7 +253,7 @@ export function SuggestionCard({
                 <span className="min-w-0 truncate text-xs text-slate-600 dark:text-slate-300" title={c.iri}>
                   {c.label} ({Math.round(c.score * 100)}%)
                 </span>
-                {onMarkDistinct && (
+                {onMarkDistinct && !repeatsBatch && (
                   <button
                     type="button"
                     onClick={() => {
@@ -251,11 +313,17 @@ export function SuggestionCard({
 
       {/* Action buttons */}
       <div className="flex items-center gap-0.5 shrink-0">
-        {isEditing ? (
+        {isAccepted ? (
+          <span className="inline-flex items-center gap-1 px-1 py-1 text-xs font-medium text-green-700 dark:text-green-400">
+            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            Accepted
+          </span>
+        ) : isEditing ? (
           <>
             <button
               type="button"
               onClick={handleAcceptEdit}
+              disabled={busy || acceptanceLocked}
               className="rounded-sm px-2 py-1 text-xs font-medium text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20"
             >
               Accept
@@ -273,29 +341,32 @@ export function SuggestionCard({
             <button
               type="button"
               onClick={onAccept}
-              disabled={disabled || busy || isBlocked || isInvalid}
+              disabled={disabled || busy || acceptanceLocked || isBlocked || isInvalid}
               aria-label="Accept suggestion"
-              className="rounded-sm p-1 text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20 disabled:opacity-50 disabled:cursor-not-allowed"
+              aria-describedby={labelId}
+              className="rounded-sm p-1.5 text-primary-600 hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <Check className="h-3.5 w-3.5" />
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
               onClick={onReject}
               disabled={busy}
               aria-label="Reject suggestion"
-              className="rounded-sm p-1 text-slate-400 hover:text-red-500 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-red-900/20"
+              aria-describedby={labelId}
+              className="rounded-sm p-1.5 text-slate-500 hover:text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-red-900/20"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
               onClick={handleEditClick}
-              disabled={busy || isInvalid}
+              disabled={busy || acceptanceLocked || isInvalid}
               aria-label="Edit suggestion before accepting"
-              className="rounded-sm p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-700"
+              aria-describedby={labelId}
+              className="rounded-sm p-1.5 text-slate-500 hover:text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:bg-slate-700"
             >
-              <Pencil className="h-3.5 w-3.5" />
+              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </>
         )}

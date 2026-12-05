@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import { useSession, signIn } from "next-auth/react";
 import { useParams, useSearchParams, useRouter, usePathname } from "next/navigation";
 import Link from "next/link";
@@ -11,6 +11,9 @@ import { NoOntologyFileEmptyState } from "@/components/projects/NoOntologyFileEm
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { CommitMessageDialog } from "@/components/editor/CommitMessageDialog";
 import { SourceRevisionConflictBanner } from "@/components/editor/SourceRevisionConflictBanner";
+import { ReviewBar } from "@/components/review/ReviewBar";
+import { ReviewModeProvider, type ReviewActions } from "@/components/review/ReviewModeProvider";
+import { readReviewParams, writeReviewParams } from "@/lib/review/reviewUrl";
 import { AddEntityDialog, type NewEntityInfo } from "@/components/editor/AddEntityDialog";
 import { useToast } from "@/lib/context/ToastContext";
 import { ModeSwitcher } from "@/components/editor/ModeSwitcher";
@@ -37,6 +40,8 @@ import {
   createGeneratedEntityPersistenceQueue,
   GeneratedEntitySaveError,
   persistGeneratedEntity,
+  type AcceptedClassSuggestion,
+  type GeneratedEntityInput,
   type GeneratedEntityPersistenceMode,
 } from "@/lib/editor/generatedEntityPersistence";
 import { saveSuggestionUpdate } from "@/lib/editor/suggestionSessionPersistence";
@@ -46,7 +51,6 @@ import { updatePropertyInTurtle, type TurtlePropertyUpdateData } from "@/lib/ont
 import { updateIndividualInTurtle, type TurtleIndividualUpdateData } from "@/lib/ontology/turtleIndividualUpdater";
 import {
   detectPatternFromIriIndex,
-  type EntityType,
   type IriSuffixPattern,
 } from "@/lib/ontology/iriGeneration";
 import { commonPrefixes } from "@/lib/editor/languages/turtle";
@@ -64,9 +68,9 @@ import { CreditModal } from "@/components/suggestions/CreditModal";
 import { ProposalSubmittedDialog } from "@/components/editor/ProposalSubmittedDialog";
 import { useTrustCapabilities } from "@/lib/hooks/useTrustCapabilities";
 import { isClientAuthDisabled, shouldShowAuthUI } from "@/lib/auth-mode";
-import type { TrustGate } from "@/components/editor/TrustExplainer";
+import { mintingLockReason, type TrustGate } from "@/components/editor/TrustExplainer";
 
-import type { OntologySourceEditorRef } from "@/components/editor/OntologySourceEditor";
+import type { OntologySourceEditorRef, SourceDraft } from "@/components/editor/OntologySourceEditor";
 import {
   SourceRevisionConflictError,
   useSourceRevisionGuard,
@@ -271,7 +275,21 @@ export default function EditorPage() {
 
   // Commit dialog
   const [commitDialogOpen, setCommitDialogOpen] = useState(false);
-  const [pendingSaveContent, setPendingSaveContent] = useState<string | null>(null);
+  const [pendingSave, setPendingSave] = useState<{ content: string; baseRevision: string; scope: string } | null>(null);
+
+  // The shared snapshot follows branch commits. A raw draft keeps the revision it was edited from.
+  const sourceDraftScope = JSON.stringify(viewer.sourceScope);
+  const [sourceDrafts, setSourceDrafts] = useState(() => new Map<string, SourceDraft>());
+  const sourceDraft = sourceDrafts.get(sourceDraftScope);
+  const setSourceDraft = useCallback((draft: SourceDraft | undefined) => {
+    setSourceDrafts((current) => {
+      if (!draft && !current.has(sourceDraftScope)) return current;
+      const next = new Map(current);
+      if (draft) next.set(sourceDraftScope, draft);
+      else next.delete(sourceDraftScope);
+      return next;
+    });
+  }, [sourceDraftScope]);
 
   // Add entity dialog
   const [addEntityDialogOpen, setAddEntityDialogOpen] = useState(false);
@@ -300,11 +318,12 @@ export default function EditorPage() {
   const [pendingScrollIri, setPendingScrollIri] = useState<string | null>(null);
 
   const handleLoadLatestSource = useCallback((content: string) => {
+    setSourceDraft(undefined);
     sourceEditorRef.current?.replaceValue(content);
     setSourceIriIndex(new Map());
     iriPatternDetectedRef.current = false;
     setDetailRefreshKey((key) => key + 1);
-  }, [setSourceIriIndex]);
+  }, [setSourceDraft, setSourceIriIndex]);
 
   const {
     conflict: sourceRevisionConflict,
@@ -312,6 +331,7 @@ export default function EditorPage() {
     saveSource: saveDirectSource,
     loadLatest,
     captureConflict: captureSourceConflict,
+    checkDraftRevision,
   } = useSourceRevisionGuard({
     projectId,
     accessToken: session?.accessToken,
@@ -370,6 +390,13 @@ export default function EditorPage() {
   const isResumeReadOnly = isSuggestionMode && !!resumeSessionParam
     && (suggestionSession.sessionId !== resumeSessionParam || (!suggestionSession.isActive && suggestionSession.status !== "submitting"));
   const canEditSuggestion = isSuggestionMode && !isResumeReadOnly;
+  const resumeAcceptanceLockedReason = isResumeReadOnly
+    ? suggestionSession.error
+      ? "This suggestion session is read-only. Return to My Suggestions to try again."
+      : "This suggestion session is read-only while it is being verified."
+    : undefined;
+  const classAcceptanceLockedReasonRef = useRef<string | undefined>(undefined);
+  classAcceptanceLockedReasonRef.current = resumeAcceptanceLockedReason || mintingLockReason(trustGate);
 
   // Adopt each verified snapshot once, without undoing later branch navigation.
   const adoptedSuggestionRef = useRef<string | null>(null);
@@ -401,25 +428,35 @@ export default function EditorPage() {
   const pendingSaveResolveRef = useRef<(() => void) | null>(null);
   const pendingSaveRejectRef = useRef<((error: Error) => void) | null>(null);
 
-  const handleSaveSource = useCallback(async (newContent: string) => {
+  const handleSaveSource = useCallback(async (newContent: string, baseRevision?: string | null) => {
     if (!projectId || !canWrite) {
       throw new Error("Not authenticated");
     }
-    setPendingSaveContent(newContent);
+    setPendingSave({ content: newContent, baseRevision: checkDraftRevision(newContent, baseRevision), scope: sourceDraftScope });
     setCommitDialogOpen(true);
     return new Promise<void>((resolve, reject) => {
       pendingSaveResolveRef.current = resolve;
       pendingSaveRejectRef.current = reject;
     });
-  }, [projectId, canWrite]);
+  }, [projectId, canWrite, checkDraftRevision, sourceDraftScope]);
 
   const handleCommitConfirm = useCallback(async (commitMessage: string) => {
-    if (!projectId || !canWrite || !pendingSaveContent) {
+    if (!projectId || !canWrite || !pendingSave || pendingSave.scope !== sourceDraftScope) {
       throw new Error("Not authenticated or no content to save");
     }
 
     try {
-      await saveDirectSource(pendingSaveContent, commitMessage);
+      const { content, baseRevision, scope } = pendingSave;
+      checkDraftRevision(content, baseRevision);
+      const response = await saveDirectSource(content, commitMessage, baseRevision);
+      setSourceDrafts((current) => {
+        const draft = current.get(scope);
+        if (!draft) return current;
+        const next = new Map(current);
+        if (draft.content === content) next.delete(scope);
+        else next.set(scope, { ...draft, baseContent: content, baseRevision: response.commit_hash });
+        return next;
+      });
     } catch (error) {
       if (error instanceof SourceRevisionConflictError) {
         // A stale raw save is terminal for this commit attempt. Reject the
@@ -428,7 +465,7 @@ export default function EditorPage() {
         pendingSaveRejectRef.current?.(error);
         pendingSaveResolveRef.current = null;
         pendingSaveRejectRef.current = null;
-        setPendingSaveContent(null);
+        setPendingSave(null);
         setCommitDialogOpen(false);
       }
       throw error;
@@ -441,18 +478,18 @@ export default function EditorPage() {
     pendingSaveResolveRef.current?.();
     pendingSaveResolveRef.current = null;
     pendingSaveRejectRef.current = null;
-    setPendingSaveContent(null);
-  }, [projectId, session, canWrite, pendingSaveContent, loadRootClasses, queryClient, setSourceIriIndex, saveDirectSource]);
+    setPendingSave(null);
+  }, [projectId, session, canWrite, pendingSave, loadRootClasses, queryClient, setSourceIriIndex, saveDirectSource, checkDraftRevision, sourceDraftScope]);
 
   const handleCommitDialogClose = useCallback((open: boolean) => {
     setCommitDialogOpen(open);
-    if (!open && pendingSaveContent) {
+    if (!open && pendingSave) {
       pendingSaveRejectRef.current?.(new Error("Save cancelled"));
       pendingSaveResolveRef.current = null;
       pendingSaveRejectRef.current = null;
-      setPendingSaveContent(null);
+      setPendingSave(null);
     }
-  }, [pendingSaveContent]);
+  }, [pendingSave]);
 
   // Detect IRI pattern
   useEffect(() => {
@@ -531,9 +568,10 @@ export default function EditorPage() {
         ontologyNamespace,
       });
 
-      if (sourceEditorRef.current) {
+      if (canEdit && sourceEditorRef.current) {
         sourceEditorRef.current.insertAtEnd(snippet);
-        setSourceContent(sourceEditorRef.current.getValue());
+      } else if (canEdit && sourceDraft) {
+        setSourceDraft({ ...sourceDraft, content: sourceDraft.content + snippet });
       } else if (sourceContent) {
         setSourceContent((prev) => prev + snippet);
       } else {
@@ -557,18 +595,19 @@ export default function EditorPage() {
         addOptimisticNode(entity.iri, entity.label, entity.parentIri);
       }
     },
-    [canSuggest, trustGate.locked, ontologyPrefix, ontologyNamespace, addOptimisticNode, sourceContent, projectId, session, canWrite, activeBranch, project, toast, setSourceContent, setSourceSnapshot],
+    [canSuggest, trustGate.locked, ontologyPrefix, ontologyNamespace, addOptimisticNode, sourceContent, sourceDraft, projectId, session, canEdit, canWrite, activeBranch, project, toast, setSourceContent, setSourceSnapshot, setSourceDraft],
   );
 
   const generatedEntityAccessToken = session?.accessToken;
+  const generatedSaveScope = useMemo(() => ({ projectId, activeBranch }), [projectId, activeBranch]);
+  const activeGeneratedSaveScope = useRef<typeof generatedSaveScope | null>(null);
+  useLayoutEffect(() => {
+    activeGeneratedSaveScope.current = generatedSaveScope;
+    return () => { activeGeneratedSaveScope.current = null; };
+  }, [generatedSaveScope]);
+
   const persistAcceptedGeneratedEntity = useCallback(async (
-    entity: {
-      iri: string;
-      label: string;
-      parentIri: string;
-      entityType: EntityType;
-      provenance?: AcceptedSuggestionProvenance;
-    },
+    entity: GeneratedEntityInput,
   ) => {
     const mode: GeneratedEntityPersistenceMode = isAnonymousProposalMode
       ? "anonymous-suggestion"
@@ -619,8 +658,14 @@ export default function EditorPage() {
       throw error;
     }
 
-    // Only update client state after the authoritative branch confirms the
-    // entity. A rejected save leaves the card pending and these values intact.
+    if (mode === "direct") {
+      void queryClient.invalidateQueries({
+        queryKey: branchQueryKeys.list(projectId, generatedEntityAccessToken),
+      });
+    }
+    // The completed save still advances its branch head. Apply editor updates
+    // only while that save's branch is open.
+    if (activeGeneratedSaveScope.current !== generatedSaveScope) return;
     if (mode === "direct" && result.revision) {
       setSourceSnapshot(result.content, result.revision);
     } else {
@@ -629,11 +674,11 @@ export default function EditorPage() {
     setSourceIriIndex(new Map());
     iriPatternDetectedRef.current = false;
     setDetailRefreshKey((key) => key + 1);
-    if (mode === "direct") {
-      queryClient.invalidateQueries({
-        queryKey: branchQueryKeys.list(projectId, generatedEntityAccessToken),
-      });
+    if (entity.entityType === "class") {
+      // Stay on the class under review so the rest of its batch remains in view.
+      addOptimisticNode(entity.iri, entity.label, entity.parentIri, { select: false });
     }
+    setAcceptedSuggestionIris((prev) => new Set(prev).add(entity.iri));
   }, [
     isAnonymousProposalMode,
     isSuggestionMode,
@@ -653,6 +698,8 @@ export default function EditorPage() {
     setSourceIriIndex,
     queryClient,
     captureSourceConflict,
+    generatedSaveScope,
+    addOptimisticNode,
   ]);
 
   const getDirectSourceSnapshot = useCallback(async () => {
@@ -685,14 +732,12 @@ export default function EditorPage() {
     iri: string,
     label: string,
     parentIri: string,
-    provenance?: AcceptedSuggestionProvenance,
+    suggestion?: AcceptedClassSuggestion,
   ) => {
-    // The persistence helper spreads the entity into the snippet after reading
-    // authoritative source. Let the snippet bind PROV-O at the appended block.
-    await persistAcceptedGeneratedEntity({ iri, label, parentIri, entityType: "class", provenance });
-    addOptimisticNode(iri, label, parentIri);
-    setAcceptedSuggestionIris((prev) => new Set(prev).add(iri));
-  }, [persistAcceptedGeneratedEntity, addOptimisticNode]);
+    if (classAcceptanceLockedReasonRef.current) throw new Error(classAcceptanceLockedReasonRef.current);
+    const { definition, ...provenance } = suggestion ?? {};
+    await persistAcceptedGeneratedEntity({ iri, label, definition, parentIri, entityType: "class", provenance: provenance.model ? provenance : undefined });
+  }, [persistAcceptedGeneratedEntity]);
 
   // Handle accepted sub-PROPERTY suggestion (B-1). Distinct from
   // handleAddSuggestedChild (classes): emits the correct OWL property rdf:type
@@ -712,10 +757,7 @@ export default function EditorPage() {
           ? "annotationProperty"
           : "objectProperty";
 
-    return persistAcceptedGeneratedEntity({ iri, label, parentIri, entityType, provenance })
-      .then(() => {
-        setAcceptedSuggestionIris((prev) => new Set(prev).add(iri));
-      });
+    return persistAcceptedGeneratedEntity({ iri, label, parentIri, entityType, provenance });
   }, [persistAcceptedGeneratedEntity]);
 
   // Handle copy IRI
@@ -1151,6 +1193,28 @@ export default function EditorPage() {
     router.replace(qs ? `${pathname}?${qs}` : pathname);
   }, [activeBranch, pathname, router, suggestionSession, resetSourceState, searchParamsString]);
 
+  // --- Review mode (diff review inside the editor) ---
+  const reviewState = useMemo(() => readReviewParams(new URLSearchParams(searchParamsString)), [searchParamsString]);
+  const reviewActive = reviewState.active;
+  const reviewActions = useRef<ReviewActions | null>(null);
+  const [reviewBranch, setReviewBranch] = useState<string>();
+  const [reviewBarHeight, setReviewBarHeight] = useState(0);
+  // The review provider writes the URL itself, so this only points the editor at the branch.
+  const switchBranchForReview = useCallback((branchName: string) => {
+    setActiveBranch(branchName);
+    resetSourceState();
+    // The branch selector follows through `requestedBranch`.
+    setReviewBranch(branchName);
+  }, [resetSourceState]);
+  const navigateForReview = useCallback((iri: string, type?: string) => {
+    entityNavigationRef.current?.(iri, type);
+  }, []);
+  const setReviewView = useCallback((view: "tree" | "graph") => {
+    const next = writeReviewParams(new URLSearchParams(searchParamsString), { view });
+    router.replace(`${pathname}?${next}`, { scroll: false });
+  }, [searchParamsString, router, pathname]);
+  const reviewView = reviewActive ? (reviewState.view === "graph" ? "graph" : "tree") : undefined;
+
   // --- Keyboard shortcuts ---
   const keyboardShortcuts = useMemo((): ShortcutDefinition[] => [
     {
@@ -1160,6 +1224,8 @@ export default function EditorPage() {
       description: "Finish editing the focused field",
       category: "Editing",
       action: () => {
+        // Ordinary editing is off in review; the key still does not reach the browser.
+        if (reviewActive) return;
         // Trigger a blur on active element to flush auto-save drafts
         if (document.activeElement instanceof HTMLElement) {
           document.activeElement.blur();
@@ -1174,9 +1240,22 @@ export default function EditorPage() {
       modifiers: { ctrl: true },
       description: "Add new entity",
       category: "Editing",
-      action: () => handleAddEntity(),
+      action: () => { if (!reviewActive) handleAddEntity(); },
       global: true,
     }] : []),
+    // Review shortcuts fire only in review mode and never while typing in a field.
+    ...([
+      ["review-next", "j", "Next undecided change", "next"],
+      ["review-previous", "k", "Previous undecided change", "previous"],
+      ["review-accept", "a", "Accept current change", "accept"],
+      ["review-reject", "r", "Reject current change", "reject"],
+    ] as const).map(([id, key, description, action]): ShortcutDefinition => ({
+      id, key, description,
+      category: "Review",
+      action: () => reviewActions.current?.[action](),
+      ignoreWhenEditorFocused: true,
+      shouldFire: () => reviewActive && reviewActions.current !== null && !document.querySelector('[role="dialog"]'),
+    })),
     {
       id: "help",
       key: "?",
@@ -1247,7 +1326,7 @@ export default function EditorPage() {
         },
       },
     ] : []),
-  ], [handleAddEntity, shortcutDialogOpen, showHistory, canSuggest, canUseLLM]);
+  ], [handleAddEntity, shortcutDialogOpen, showHistory, canSuggest, canUseLLM, reviewActive]);
 
   useKeyboardShortcuts(keyboardShortcuts);
 
@@ -1315,7 +1394,8 @@ export default function EditorPage() {
   // UNLESS anonymous proposal mode applies (AUTH_MODE != required + public
   // project): those users are this page's audience in propose mode (PR-7).
   // Anonymous visitors can propose on public projects in provider-less modes.
-  if (((status === "unauthenticated" && !hasValidAccess) || (project && !canSuggest)) && !canPropose) {
+  // A member who can only read stays for review: review mode is read-only for them.
+  if (((status === "unauthenticated" && !hasValidAccess) || (project && !canSuggest && !reviewActive)) && !canPropose) {
     router.replace(`/projects/${projectId}`);
     return (
       <>
@@ -1365,8 +1445,20 @@ export default function EditorPage() {
 
   return (
     <BranchProvider projectId={projectId} accessToken={session?.accessToken} initialBranch={initialBranch} adoptedBranch={suggestionSession.isResumed ? suggestionSession.branch ?? undefined : undefined}>
+      <ReviewModeProvider
+        projectId={projectId}
+        accessToken={session?.accessToken}
+        sessionStatus={status}
+        userId={session?.user?.id ?? session?.user?.email ?? undefined}
+        userRole={project?.user_role}
+        ontologyPath={project?.git_ontology_path ?? undefined}
+        activeBranch={activeBranch}
+        onSwitchBranch={switchBranchForReview}
+        onNavigate={navigateForReview}
+        actionsRef={reviewActions}
+      >
       <Header />
-      <main id="main-content" className="min-h-[calc(100vh-4rem)] bg-slate-100 dark:bg-slate-900">
+      <main id="main-content" className={`min-h-[calc(100vh-4rem)] bg-slate-100 dark:bg-slate-900${reviewActive ? " md:flex md:h-[calc(100vh-4rem-1px)] md:min-h-0 md:flex-col md:overflow-hidden" : ""}`} style={{ "--review-bar-h": `${reviewBarHeight}px` } as React.CSSProperties}>
         {sourceRevisionConflict && (
           <SourceRevisionConflictBanner
             conflict={sourceRevisionConflict}
@@ -1505,7 +1597,7 @@ export default function EditorPage() {
                 </div>
 
                 {/* Branch Selector */}
-                <BranchSelector onBranchChange={handleBranchChange} canCreateBranch={canEdit} readOnly={!hasValidAccess} />
+                <BranchSelector onBranchChange={handleBranchChange} canCreateBranch={canEdit} readOnly={!hasValidAccess} requestedBranch={reviewBranch} lockedReason={reviewActive ? "Exit review to switch branches" : undefined} />
               </div>
 
               {/* Share */}
@@ -1606,9 +1698,15 @@ export default function EditorPage() {
           </div>
         )}
 
+        {/* Review bar — present only in review mode; the panes below give up its height. */}
+        <ReviewBar onHeightChange={setReviewBarHeight} />
+
         {/* Main Editor Layout — mode-dependent */}
         {/* Phones: the page itself scrolls instead of fixed-height panes. */}
-        <div className="relative flex h-[calc(100vh-4rem-3.5rem)] max-md:h-auto max-md:min-h-[calc(100dvh-4rem)]">
+        {/* In review the panes take what the header rows and the review bar leave, however those wrap. */}
+        <div className={reviewActive
+          ? "relative flex max-md:h-auto max-md:min-h-[calc(100dvh-4rem)] md:min-h-0 md:flex-1"
+          : "relative flex h-[calc(100vh-4rem-3.5rem-var(--review-bar-h,0px))] max-md:h-auto max-md:min-h-[calc(100dvh-4rem)]"}>
           <div className="flex-1 flex min-w-0 overflow-hidden max-md:overflow-visible">
             {editorMode === "developer" ? (
               <div className="flex min-w-0 flex-1 flex-col">
@@ -1616,12 +1714,14 @@ export default function EditorPage() {
                   projectId={projectId}
                   accessToken={session?.accessToken}
                   activeBranch={isAnonymousProposalMode && anonymousSuggestion.branch ? anonymousSuggestion.branch : activeBranch}
-                  canEdit={isAnonymousProposalMode ? true : !!canEdit}
+                  canEdit={reviewActive ? false : isAnonymousProposalMode ? true : !!canEdit}
+                  reviewView={reviewView}
+                  onReviewViewChange={setReviewView}
                   userRole={project?.user_role}
                   entityNavigationRef={entityNavigationRef}
-                  canSuggest={!!canSuggest && !isResumeReadOnly}
+                  canSuggest={!reviewActive && !!canSuggest && !isResumeReadOnly}
                   trustGate={trustGate}
-                  isSuggestionMode={isAnonymousProposalMode || canEditSuggestion}
+                  isSuggestionMode={!reviewActive && (isAnonymousProposalMode || canEditSuggestion)}
                   nodes={nodes}
                   isTreeLoading={isTreeLoading}
                   treeError={treeError}
@@ -1650,6 +1750,9 @@ export default function EditorPage() {
                   pendingScrollIri={pendingScrollIri}
                   setPendingScrollIri={setPendingScrollIri}
                   sourceEditorRef={sourceEditorRef}
+                  sourceRevision={sourceRevision}
+                  sourceDraft={sourceDraft}
+                  onSourceDraftChange={setSourceDraft}
                   onSaveSource={handleSaveSource}
                   onAddEntity={handleAddEntity}
                   onDeleteClass={handleDeleteClass}
@@ -1680,13 +1783,14 @@ export default function EditorPage() {
                   onReparentClass={handleReparentClass}
                   reparentOptimistic={reparentOptimistic}
                   rollbackReparent={rollbackReparent}
-                  showSignInToEdit={!hasValidAccess && showAuthUI && !canPropose}
+                  showSignInToEdit={!reviewActive && !hasValidAccess && showAuthUI && !canPropose}
                   onSignInToEdit={() => signIn("zitadel", { callbackUrl: window.location.href })}
-                  canPropose={canPropose && !isAnonymousProposalMode}
+                  canPropose={canPropose && !isAnonymousProposalMode && !reviewActive}
                   onProposeEdit={handleProposeEdit}
                   isProposeEditStarting={anonymousSuggestion.isStarting}
                   isAnonymousProposalMode={isAnonymousProposalMode}
                   onAddSuggestedChild={handleAddSuggestedChild}
+                  classAcceptanceLockedReason={resumeAcceptanceLockedReason}
                   onAddSuggestedProperty={handleAddSuggestedProperty}
                   acceptedSuggestionIris={acceptedSuggestionIris}
                 />
@@ -1696,12 +1800,14 @@ export default function EditorPage() {
                 projectId={projectId}
                 accessToken={session?.accessToken}
                 activeBranch={isAnonymousProposalMode && anonymousSuggestion.branch ? anonymousSuggestion.branch : activeBranch}
-                canEdit={isAnonymousProposalMode ? true : !!canEdit}
+                canEdit={reviewActive ? false : isAnonymousProposalMode ? true : !!canEdit}
+                  reviewView={reviewView}
+                  onReviewViewChange={setReviewView}
                 userRole={project?.user_role}
-                canSuggest={!!canSuggest && !isResumeReadOnly}
+                canSuggest={!reviewActive && !!canSuggest && !isResumeReadOnly}
                 trustGate={trustGate}
                 entityNavigationRef={entityNavigationRef}
-                isSuggestionMode={isAnonymousProposalMode || canEditSuggestion}
+                isSuggestionMode={!reviewActive && (isAnonymousProposalMode || canEditSuggestion)}
                 nodes={nodes}
                 isTreeLoading={isTreeLoading}
                 treeError={treeError}
@@ -1747,13 +1853,14 @@ export default function EditorPage() {
                 onReparentClass={handleReparentClass}
                 reparentOptimistic={reparentOptimistic}
                 rollbackReparent={rollbackReparent}
-                showSignInToEdit={!hasValidAccess && showAuthUI && !canPropose}
+                showSignInToEdit={!reviewActive && !hasValidAccess && showAuthUI && !canPropose}
                 onSignInToEdit={() => signIn("zitadel", { callbackUrl: window.location.href })}
-                canPropose={canPropose && !isAnonymousProposalMode}
+                canPropose={canPropose && !isAnonymousProposalMode && !reviewActive}
                 onProposeEdit={handleProposeEdit}
                 isProposeEditStarting={anonymousSuggestion.isStarting}
                 isAnonymousProposalMode={isAnonymousProposalMode}
                 onAddSuggestedChild={handleAddSuggestedChild}
+                classAcceptanceLockedReason={resumeAcceptanceLockedReason}
                 onAddSuggestedProperty={handleAddSuggestedProperty}
                 acceptedSuggestionIris={acceptedSuggestionIris}
               />
@@ -1796,6 +1903,7 @@ export default function EditorPage() {
         open={commitDialogOpen}
         onOpenChange={handleCommitDialogClose}
         onConfirm={handleCommitConfirm}
+        returnFocus={() => sourceEditorRef.current?.focus?.()}
         defaultMessage="Update ontology"
       />
 
@@ -1890,6 +1998,7 @@ export default function EditorPage() {
             : undefined
         }
       />
+      </ReviewModeProvider>
     </BranchProvider>
   );
 }

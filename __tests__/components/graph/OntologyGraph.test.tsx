@@ -6,8 +6,9 @@ import { render, screen, fireEvent } from "@testing-library/react";
 const mockUseGraphData = vi.fn();
 
 vi.mock("@xyflow/react", () => ({
-  ReactFlow: ({ children, nodes }: { children?: React.ReactNode; nodes?: unknown[] }) => (
-    <div data-testid="react-flow" data-node-count={nodes?.length}>
+  ReactFlow: ({ children, nodes }: { children?: React.ReactNode; nodes?: { type?: string }[] }) => (
+    <div data-testid="react-flow" data-node-count={nodes?.length} data-ontology-count={nodes?.filter(n => n.type === "ontology").length}
+      data-stated-handles={nodes?.filter(n => n.type === "ontology" && (n as { handles?: { type: string }[] }).handles?.map(h => h.type).join() === "target,source").length}>
       {children}
     </div>
   ),
@@ -15,8 +16,6 @@ vi.mock("@xyflow/react", () => ({
   Controls: ({ children }: { children?: React.ReactNode }) => <div data-testid="controls">{children}</div>,
   Background: () => <div data-testid="background" />,
   BackgroundVariant: { Dots: "dots" },
-  useNodesState: (initial: unknown[]) => [initial || [], vi.fn(), vi.fn()],
-  useEdgesState: (initial: unknown[]) => [initial || [], vi.fn(), vi.fn()],
 }));
 
 vi.mock("@xyflow/react/dist/style.css", () => ({}));
@@ -25,15 +24,17 @@ vi.mock("@/lib/hooks/useGraphData", () => ({
   useGraphData: (...args: unknown[]) => mockUseGraphData(...args),
 }));
 
-vi.mock("@/lib/graph/elkLayout", () => ({
-  computeLayout: vi.fn().mockResolvedValue(new Map()),
+const mockSiblings = vi.fn((_options?: unknown): unknown[] => []);
+vi.mock("@/lib/hooks/useGraphSiblings", () => ({
+  useGraphSiblings: (options: unknown) => mockSiblings(options),
 }));
 
 vi.mock("@/components/graph/OntologyNode", () => ({
   OntologyNode: () => null,
 }));
 
-vi.mock("@/components/graph/OntologyEdge", () => ({
+vi.mock("@/components/graph/OntologyEdge", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/components/graph/OntologyEdge")>()),
   OntologyEdge: () => null,
 }));
 
@@ -82,6 +83,13 @@ describe("OntologyGraph", () => {
 
   // --- Basic rendering ---
 
+  it("states every class card's handles, so an edge never waits on a measurement that a rebuild discarded", () => {
+    render(<OntologyGraph {...defaultProps} />);
+    const flow = screen.getByTestId("react-flow");
+    expect(Number(flow.getAttribute("data-ontology-count"))).toBeGreaterThan(0);
+    expect(flow.getAttribute("data-stated-handles")).toBe(flow.getAttribute("data-ontology-count"));
+  });
+
   it("renders ReactFlow component", () => {
     render(<OntologyGraph {...defaultProps} />);
     expect(screen.getByTestId("react-flow")).toBeDefined();
@@ -106,37 +114,33 @@ describe("OntologyGraph", () => {
 
   it("shows empty state when focusIri is null", () => {
     render(<OntologyGraph {...defaultProps} focusIri={null} />);
-    expect(
-      screen.getByText("Select a class to view its relationship graph")
-    ).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Pick a class" })).toBeDefined();
+    expect(screen.getByText(/Select a class in the tree/)).toBeDefined();
     expect(screen.queryByTestId("react-flow")).toBeNull();
   });
 
   // --- Loading state ---
 
-  it("shows loading spinner when isLoading is true", () => {
-    mockUseGraphData.mockReturnValue({ ...defaultReturn, isLoading: true });
-    const { container } = render(<OntologyGraph {...defaultProps} />);
-    const spinner = container.querySelector(".animate-spin");
-    expect(spinner).toBeDefined();
-    expect(spinner).not.toBeNull();
-  });
-
-  // --- No relationships state ---
-
-  it("shows no-relationships message when single node and no edges", () => {
-    mockUseGraphData.mockReturnValue({
-      ...defaultReturn,
-      graphData: {
-        nodes: [{ id: "iri:Class1", label: "Class1", nodeType: "focus", deprecated: false, childCount: 0, isExpanded: false }],
-        edges: [],
-      },
-    });
+  it("announces loading and hides placeholder counts", () => {
+    mockUseGraphData.mockReturnValue({ ...defaultReturn, graphData: null, isLoading: true });
     render(<OntologyGraph {...defaultProps} />);
-    expect(
-      screen.getByText("No relationships found for this class")
-    ).toBeDefined();
+    expect(screen.getByRole("status").textContent).toBe("Loading graph…");
+    expect(screen.queryByText(/0 nodes, 0 edges/)).toBeNull();
   });
+
+  it.each([
+    { nodes: [] },
+    { nodes: [{ id: "iri:Class1", label: "Class1", nodeType: "focus" }] },
+  ])(
+    "shows an empty state for a class without connections (case %#)",
+    ({ nodes }) => {
+      mockUseGraphData.mockReturnValue({ ...defaultReturn, graphData: { nodes, edges: [] } });
+      render(<OntologyGraph {...defaultProps} />);
+      expect(screen.getByRole("heading", { name: "No connections yet" })).toBeDefined();
+      expect(screen.queryByText(/\d+ nodes, \d+ edges/)).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
 
   // --- Toolbar: node/edge counts ---
 
@@ -190,18 +194,28 @@ describe("OntologyGraph", () => {
 
   // --- Fit view button ---
 
-  it("renders Fit view button inside controls", () => {
+  it("renders the Center on focus button inside controls", () => {
     render(<OntologyGraph {...defaultProps} />);
-    expect(screen.getByLabelText("Fit view")).toBeDefined();
+    expect(screen.getByLabelText("Center on focus")).toBeDefined();
   });
 
-  // --- Null graphData ---
-
-  it("renders without crashing when graphData is null", () => {
-    mockUseGraphData.mockReturnValue({ ...defaultReturn, graphData: null });
+  it("shows the error and offers a keyboard-focusable Retry", () => {
+    mockUseGraphData.mockReturnValue({
+      ...defaultReturn,
+      graphData: null,
+      error: "Could not load the relationship graph.",
+    });
     render(<OntologyGraph {...defaultProps} />);
-    expect(screen.getByTestId("react-flow")).toBeDefined();
-    expect(screen.getByText(/0 nodes, 0 edges/)).toBeDefined();
+    expect(screen.getByRole("alert").textContent).toContain("Could not load the relationship graph.");
+    expect(screen.getByRole("heading", { name: "Graph failed to load" })).toBeDefined();
+    expect(screen.queryByText("No connections yet")).toBeNull();
+    expect(screen.queryByText(/0 nodes, 0 edges/)).toBeNull();
+
+    const retry = screen.getByRole("button", { name: "Retry" });
+    retry.focus();
+    expect(document.activeElement).toBe(retry);
+    fireEvent.click(retry);
+    expect(defaultReturn.resetGraph).toHaveBeenCalledTimes(1);
   });
 
   // --- Passes correct options to useGraphData ---
@@ -219,56 +233,115 @@ describe("OntologyGraph", () => {
   });
 });
 
-describe("GraphLegend", () => {
+describe("view switches", () => {
+  const family = {
+    nodes: [
+      { id: "iri:Class1", label: "Dog", nodeType: "focus" as const, childCount: 1 },
+      { id: "iri:Mammal", label: "Mammal", nodeType: "root" as const },
+      { id: "iri:Puppy", label: "Puppy", nodeType: "class" as const },
+      { id: "iri:Vet", label: "Vet", nodeType: "class" as const },
+    ],
+    edges: [
+      { id: "e1", source: "iri:Class1", target: "iri:Mammal", edgeType: "subClassOf" as const },
+      { id: "e2", source: "iri:Puppy", target: "iri:Class1", edgeType: "subClassOf" as const },
+      { id: "e3", source: "iri:Class1", target: "iri:Vet", edgeType: "relation" as const, label: "treated by" },
+    ],
+  };
+  const drawn = () => Number(screen.getByTestId("react-flow").getAttribute("data-ontology-count"));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockUseGraphData.mockReturnValue({ ...defaultReturn, graphData: family });
+    mockSiblings.mockReturnValue([
+      { id: "iri:Cat", label: "Cat", parentId: "iri:Mammal" },
+      { id: "iri:Whale", label: "Whale", parentId: "iri:Mammal" },
+    ]);
+  });
+
+  it("asks for the siblings of the focus's parents", () => {
+    render(<OntologyGraph {...defaultProps} />);
+    expect(mockSiblings).toHaveBeenCalledWith(expect.objectContaining({ projectId: "proj-1", parentIris: ["iri:Mammal"], branch: "main", accessToken: "tok" }));
+  });
+
+  it("starts with children on and siblings off, each with its count", () => {
+    render(<OntologyGraph {...defaultProps} />);
+    const siblings = screen.getByRole("switch", { name: "Siblings, 2" });
+    const children = screen.getByRole("switch", { name: "Children, 1" });
+    expect(siblings.getAttribute("aria-checked")).toBe("false");
+    expect(children.getAttribute("aria-checked")).toBe("true");
+    expect(drawn()).toBe(4);
+  });
+
+  it("adds siblings and removes children on demand, from the keyboard too", () => {
+    const onViewChange = vi.fn();
+    render(<OntologyGraph {...defaultProps} onViewChange={onViewChange} />);
+    const siblings = screen.getByRole("switch", { name: "Siblings, 2" });
+    siblings.focus();
+    expect(document.activeElement).toBe(siblings);
+    fireEvent.click(siblings);
+    expect(siblings.getAttribute("aria-checked")).toBe("true");
+    expect(drawn()).toBe(6);
+    expect(onViewChange).toHaveBeenLastCalledWith({ siblings: true, children: true });
+    fireEvent.click(screen.getByRole("switch", { name: "Children, 1" }));
+    expect(drawn()).toBe(5);
+    expect(onViewChange).toHaveBeenLastCalledWith({ siblings: true, children: false });
+  });
+
+  it("follows the view its parent controls", () => {
+    render(<OntologyGraph {...defaultProps} view={{ siblings: true, children: false }} />);
+    expect(screen.getByRole("switch", { name: "Siblings, 2" }).getAttribute("aria-checked")).toBe("true");
+    expect(drawn()).toBe(5);
+  });
+
+  it("disables a switch that has nothing to show", () => {
+    mockSiblings.mockReturnValue([]);
+    render(<OntologyGraph {...defaultProps} />);
+    expect((screen.getByRole("switch", { name: "Siblings, 0" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("describes every relationship, with its label, to assistive technology", () => {
+    render(<OntologyGraph {...defaultProps} />);
+    const canvas = screen.getByRole("group", { name: "Graph of Dog" });
+    const description = document.getElementById(canvas.getAttribute("aria-describedby")!)!.textContent;
+    expect(description).toContain("Dog subclass of Mammal");
+    expect(description).toContain("Dog treated by Vet");
+  });
+});
+
+describe("key", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockUseGraphData.mockReturnValue(defaultReturn);
+    mockSiblings.mockReturnValue([]);
   });
 
-  it("renders legend button", () => {
+  it("is always visible and lists only what the canvas shows", () => {
     render(<OntologyGraph {...defaultProps} />);
-    expect(screen.getByText("Legend")).toBeDefined();
+    const key = screen.getByRole("group", { name: "Key" });
+    expect(key.textContent).toContain("Subclass of");
+    expect(key.textContent).toContain("Focus");
+    expect(key.textContent).not.toContain("See also");
+    expect(key.textContent).not.toContain("Root");
   });
 
-  it("legend is collapsed by default", () => {
+  it("names each relationship type present", () => {
+    mockUseGraphData.mockReturnValue({
+      ...defaultReturn,
+      graphData: {
+        nodes: [...mockGraphData.nodes, { id: "iri:Other", label: "Other", nodeType: "external" as const }],
+        edges: [
+          ...mockGraphData.edges,
+          { id: "e2", source: "iri:Class1", target: "iri:Other", edgeType: "seeAlso" as const },
+          { id: "e3", source: "iri:Class1", target: "iri:Other", edgeType: "equivalentClass" as const },
+          { id: "e4", source: "iri:Class1", target: "iri:Other", edgeType: "disjointWith" as const },
+          { id: "e5", source: "iri:Class1", target: "iri:Other", edgeType: "relation" as const, label: "made of" },
+        ],
+      },
+    });
     render(<OntologyGraph {...defaultProps} />);
-    expect(screen.queryByText("Nodes")).toBeNull();
-    expect(screen.queryByText("Edges")).toBeNull();
-  });
-
-  it("expands legend when clicked", () => {
-    render(<OntologyGraph {...defaultProps} />);
-    fireEvent.click(screen.getByLabelText("Expand legend"));
-    expect(screen.getByText("Nodes")).toBeDefined();
-    expect(screen.getByText("Edges")).toBeDefined();
-  });
-
-  it("shows node types in expanded legend", () => {
-    render(<OntologyGraph {...defaultProps} />);
-    fireEvent.click(screen.getByLabelText("Expand legend"));
-    expect(screen.getByText("Focus")).toBeDefined();
-    expect(screen.getByText("Class")).toBeDefined();
-    expect(screen.getByText("Root")).toBeDefined();
-    expect(screen.getByText("Individual")).toBeDefined();
-    expect(screen.getByText("Property")).toBeDefined();
-    expect(screen.getByText("External")).toBeDefined();
-    expect(screen.getByText("Unexplored")).toBeDefined();
-  });
-
-  it("shows edge types in expanded legend", () => {
-    render(<OntologyGraph {...defaultProps} />);
-    fireEvent.click(screen.getByLabelText("Expand legend"));
-    expect(screen.getByText("subClassOf")).toBeDefined();
-    expect(screen.getByText("equivalentTo")).toBeDefined();
-    expect(screen.getByText("disjointWith")).toBeDefined();
-    expect(screen.getByText("seeAlso")).toBeDefined();
-  });
-
-  it("collapses legend when clicked again", () => {
-    render(<OntologyGraph {...defaultProps} />);
-    fireEvent.click(screen.getByLabelText("Expand legend"));
-    expect(screen.getByText("Nodes")).toBeDefined();
-    fireEvent.click(screen.getByLabelText("Collapse legend"));
-    expect(screen.queryByText("Nodes")).toBeNull();
+    const key = screen.getByRole("group", { name: "Key" }).textContent;
+    for (const name of ["Subclass of", "See also", "Object property", "Equivalent to", "Disjoint with", "External link"]) {
+      expect(key).toContain(name);
+    }
   });
 });

@@ -1682,6 +1682,7 @@ export default function ProjectSettingsPage() {
 
             <MemberList
               members={members}
+              total={membersData?.total}
               currentUserId={session?.user?.id || ""}
               currentUserRole={project.user_role!}
               isPublic={project.is_public}

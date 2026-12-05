@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, useMemo } from "react";
+import { useState, useCallback, useRef, useLayoutEffect, useMemo } from "react";
 import {
   generationApi,
   type DuplicateCandidate,
@@ -7,7 +7,7 @@ import {
 } from "@/lib/api/generation";
 import { ApiError } from "@/lib/api/client";
 import { LLM_STATUS_INVALIDATION_EVENT } from "@/lib/api/llm";
-import { storeKey, useSuggestionStore, type StoredSuggestion } from "@/lib/stores/suggestionStore";
+import { storeKey, suggestionBatchBusyReason, useSuggestionStore, type StoredSuggestion } from "@/lib/stores/suggestionStore";
 
 export interface UseSuggestionsOptions {
   projectId: string;
@@ -24,13 +24,24 @@ export interface UseSuggestionsOptions {
 
 export interface UseSuggestionsReturn {
   items: StoredSuggestion[];
+  batchId?: string;
+  batchVersion?: number;
+  busyReason?: string;
+  hasBatch: boolean;
+  isAcceptingAll: boolean;
+  eligibleCount: number;
+  requestError: string | null;
   isLoading: boolean;
   error: string | null;
-  request: () => Promise<void>;
+  request(): Promise<void>;
+  request(batchSize?: number, onSettled?: () => void): Promise<void>;
   accept: (index: number) => Promise<void>;
+  acceptAll: () => Promise<{ accepted: number; skipped: number }>;
+  rejectAll: () => void;
+  restoreRejected: () => void;
   acceptingIndices: ReadonlySet<number>;
   reject: (index: number) => void;
-  edit: (index: number, value: string) => void;
+  edit: (index: number, value: string, definition?: string) => void;
   markDistinct: (index: number, candidate: DuplicateCandidate) => void;
 }
 
@@ -48,11 +59,13 @@ export function generationErrorMessage(error: unknown): string {
     case 400:
       return "No generation model is configured. Choose a model in project AI settings.";
     case 402:
-      return "This project's AI budget has been exhausted. Ask a project admin to review the budget.";
+      return error.detail === "Daily spending cap reached for this project."
+        ? "This project's daily AI spending cap has been reached. Try again tomorrow, or ask a project admin to raise the cap."
+        : "This project's monthly AI budget is used up. Ask a project admin to review the budget.";
     case 403:
       return "Your project role does not allow AI suggestions.";
     case 429:
-      return "The AI request limit has been reached. Wait before trying again.";
+      return "You've reached today's AI request limit for your role. Try again tomorrow.";
     case 500:
       return "The AI service encountered an unexpected error. Try again, and contact support if the problem continues.";
     case 502:
@@ -70,47 +83,63 @@ export function useSuggestions(opts: UseSuggestionsOptions): UseSuggestionsRetur
     batchSize = 5, canUseLLM, accessToken, byoKey, onAccepted, getAcceptanceError,
   } = opts;
 
-  const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const [isAcceptingAll, setIsAcceptingAll] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
-  const acceptingRef = useRef(new Set<number>());
   const [acceptingIndices, setAcceptingIndices] = useState<ReadonlySet<number>>(new Set());
 
   const store = useSuggestionStore;
   const scope = useMemo(() => ({ projectId, branch }), [projectId, branch]);
-  const items = useSuggestionStore((s) =>
-    entityIri
-      ? (s.suggestions[storeKey(scope, entityIri, suggestionType)] ?? NO_SUGGESTIONS)
-      : NO_SUGGESTIONS
-  );
+  const key = entityIri ? storeKey(scope, entityIri, suggestionType) : null;
+  const batch = useSuggestionStore((s) => key ? s.suggestions[key] : undefined);
+  const batchId = useSuggestionStore((s) => key ? s.batchIds[key] : undefined);
+  const batchVersion = useSuggestionStore((s) => key ? s.batchVersions[key] : undefined);
+  const operation = useSuggestionStore((s) => key ? s.batchOperations[key] : undefined);
+  const isLoading = operation === "generating";
+  const busyReason = suggestionBatchBusyReason(operation);
+  const items = batch ?? NO_SUGGESTIONS;
 
-  // Abort in-flight request when entityIri changes (Pitfall 6 defense)
-  useEffect(() => {
+  const canAcceptInBatch = useCallback(({ suggestion, status }: StoredSuggestion) =>
+    status === "pending" &&
+    !suggestion.validation_errors?.length &&
+    suggestion.duplicate_verdict !== "block" &&
+    !getAcceptanceError?.(suggestion),
+  [getAcceptanceError]);
+
+  useLayoutEffect(() => {
     return () => { abortRef.current?.abort(); };
-  }, [entityIri]);
+  }, [key]);
 
-  const request = useCallback(async () => {
-    if (!entityIri || !canUseLLM || !accessToken || acceptingRef.current.size > 0) return;
+  const request = useCallback(async (size?: number, onSettled?: () => void) => {
+    if (!entityIri || !key || !canUseLLM || !accessToken) return;
     abortRef.current?.abort();
+    const state = store.getState();
+    const release = state.beginBatchOperation(key, "generating");
+    if (!release) {
+      setRequestError(suggestionBatchBusyReason(state.batchOperations[key]) ?? null);
+      return;
+    }
     const controller = new AbortController();
     abortRef.current = controller;
+    controller.signal.addEventListener("abort", release, { once: true });
 
-    setIsLoading(true);
     setError(null);
+    setRequestError(null);
     try {
       const response = await generationApi.generateSuggestions(
         projectId,
-        { class_iri: entityIri, branch, suggestion_type: suggestionType, batch_size: batchSize },
+        { class_iri: entityIri, branch, suggestion_type: suggestionType, batch_size: typeof size === "number" ? size : batchSize },
         accessToken,
         byoKey,
         controller.signal,
       );
       if (!controller.signal.aborted) {
-        store.getState().setSuggestions(scope, entityIri, suggestionType, response.suggestions);
+        store.getState().setSuggestions(scope, entityIri, suggestionType, response.suggestions, response.batch_id);
       }
     } catch (err) {
       if (!controller.signal.aborted) {
-        setError(generationErrorMessage(err));
+        setRequestError(generationErrorMessage(err));
         if (err instanceof ApiError && (err.status === 402 || err.status === 429)) {
           window.dispatchEvent(
             new CustomEvent(LLM_STATUS_INVALIDATION_EVENT, { detail: { projectId } }),
@@ -118,60 +147,109 @@ export function useSuggestions(opts: UseSuggestionsOptions): UseSuggestionsRetur
         }
       }
     } finally {
-      if (!controller.signal.aborted) setIsLoading(false);
+      controller.signal.removeEventListener("abort", release);
+      release();
+      if (abortRef.current === controller) abortRef.current = null;
+      if (!controller.signal.aborted) onSettled?.();
     }
-  }, [projectId, entityIri, branch, suggestionType, batchSize, canUseLLM, accessToken, byoKey, store, scope]);
+  }, [projectId, entityIri, key, branch, suggestionType, batchSize, canUseLLM, accessToken, byoKey, store, scope]);
 
-  const accept = useCallback(async (index: number) => {
-    if (!entityIri) return;
-    if (acceptingRef.current.has(index)) return;
-    const stored = store.getState().suggestions[storeKey(scope, entityIri, suggestionType)]?.[index];
-    if (!stored || stored.status !== "pending") return;
+  const acceptItem = useCallback(async (index: number, expectedItem?: StoredSuggestion) => {
+    if (!entityIri || !key) return false;
+    const stored = store.getState().suggestions[key]?.[index];
+    if (!stored || stored.status !== "pending" || (expectedItem && stored !== expectedItem)) {
+      if (expectedItem) setError("The suggestion list changed. Review the new suggestions and try again.");
+      return false;
+    }
     if ((stored.suggestion.validation_errors?.length ?? 0) > 0) {
       setError("This suggestion cannot be accepted until its validation errors are resolved.");
-      return;
+      return false;
     }
     const acceptanceError = getAcceptanceError?.(stored.suggestion);
     if (acceptanceError) {
       setError(acceptanceError);
-      return;
+      return false;
     }
     setError(null);
-    acceptingRef.current.add(index);
-    setAcceptingIndices(new Set(acceptingRef.current));
+    setAcceptingIndices(new Set([index]));
     try {
-      await onAccepted?.(stored.suggestion, stored.editedValue);
-      const current = store.getState().suggestions[
-        storeKey(scope, entityIri, suggestionType)
-      ]?.[index];
+      const suggestion = stored.editedDefinition === undefined
+        ? stored.suggestion
+        : { ...stored.suggestion, definition: stored.editedDefinition };
+      await onAccepted?.(suggestion, stored.editedValue);
+      const current = store.getState().suggestions[key]?.[index];
       if (current !== stored) {
         setError("The suggestion list changed before acceptance completed. Review the new suggestions and retry.");
-        return;
+        return false;
       }
       store.getState().acceptSuggestion(scope, entityIri, suggestionType, index);
+      return true;
     } catch (err) {
       const reason = err instanceof Error && err.message
         ? err.message
         : "The change could not be persisted.";
       setError(`Could not accept this suggestion. ${reason}`);
+      return false;
     } finally {
-      acceptingRef.current.delete(index);
-      setAcceptingIndices(new Set(acceptingRef.current));
+      setAcceptingIndices(new Set());
     }
-  }, [entityIri, suggestionType, store, onAccepted, getAcceptanceError, scope]);
+  }, [entityIri, suggestionType, store, onAccepted, getAcceptanceError, scope, key]);
+
+  const accept = useCallback(async (index: number) => {
+    const release = key && store.getState().beginBatchOperation(key, "accepting");
+    if (!release) return;
+    setRequestError(null);
+    try {
+      await acceptItem(index);
+    } finally {
+      release();
+    }
+  }, [acceptItem, key, store]);
+
+  const acceptAll = useCallback(async () => {
+    const current = key ? store.getState().suggestions[key] ?? NO_SUGGESTIONS : NO_SUGGESTIONS;
+    const pending = current.filter((item) => item.status === "pending").length;
+    let accepted = 0;
+    const release = key && store.getState().beginBatchOperation(key, "accepting");
+    if (!release) return { accepted, skipped: pending };
+    setIsAcceptingAll(true);
+    setRequestError(null);
+    try {
+      for (const [index, item] of current.entries()) {
+        if (!canAcceptInBatch(item)) continue;
+        if (!(await acceptItem(index, item))) break;
+        accepted += 1;
+      }
+      return { accepted, skipped: pending - accepted };
+    } finally {
+      setIsAcceptingAll(false);
+      release();
+    }
+  }, [acceptItem, canAcceptInBatch, key, store]);
+
+  const rejectAll = useCallback(() => {
+    if (!entityIri || !key || store.getState().batchOperations[key]) return;
+    store.getState().rejectPendingSuggestions(scope, entityIri, suggestionType);
+    setError(null);
+  }, [entityIri, key, scope, store, suggestionType]);
+
+  const restoreRejected = useCallback(() => {
+    if (!entityIri || !key || store.getState().batchOperations[key]) return;
+    store.getState().restoreRejectedSuggestions(scope, entityIri, suggestionType);
+  }, [entityIri, key, scope, store, suggestionType]);
 
   const reject = useCallback((index: number) => {
-    if (!entityIri) return;
+    if (!entityIri || !key || store.getState().batchOperations[key]) return;
     store.getState().rejectSuggestion(scope, entityIri, suggestionType, index);
-  }, [entityIri, suggestionType, store, scope]);
+  }, [entityIri, key, suggestionType, store, scope]);
 
-  const edit = useCallback((index: number, value: string) => {
-    if (!entityIri) return;
-    store.getState().editSuggestion(scope, entityIri, suggestionType, index, value);
-  }, [entityIri, suggestionType, store, scope]);
+  const edit = useCallback((index: number, value: string, definition?: string) => {
+    if (!entityIri || !key || store.getState().batchOperations[key]) return;
+    store.getState().editSuggestion(scope, entityIri, suggestionType, index, value, definition);
+  }, [entityIri, key, suggestionType, store, scope]);
 
   const markDistinct = useCallback((index: number, candidate: DuplicateCandidate) => {
-    if (!entityIri) return;
+    if (!entityIri || !key || store.getState().batchOperations[key]) return;
     store.getState().removeDuplicateCandidate(
       scope,
       entityIri,
@@ -179,14 +257,24 @@ export function useSuggestions(opts: UseSuggestionsOptions): UseSuggestionsRetur
       index,
       candidate,
     );
-  }, [entityIri, suggestionType, store, scope]);
+  }, [entityIri, key, suggestionType, store, scope]);
 
   return {
     items,
+    batchId,
+    batchVersion,
+    busyReason,
+    hasBatch: batch !== undefined,
+    eligibleCount: items.filter(canAcceptInBatch).length,
     isLoading,
-    error,
+    isAcceptingAll,
+    requestError,
+    error: error ?? requestError,
     request,
     accept,
+    acceptAll,
+    rejectAll,
+    restoreRejected,
     acceptingIndices,
     reject,
     edit,

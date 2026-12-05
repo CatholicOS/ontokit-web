@@ -25,15 +25,15 @@ export interface PullRequest {
   source_branch: string;
   target_branch: string;
   status: PRStatus;
-  author_id: string;
-  author?: PRUser;
+  author_id: string | null;
+  author?: PRUser | null;
   github_pr_number?: number;
   github_pr_url?: string;
   github_sync_status: GitHubSyncStatus;
   github_sync_last_attempted_at?: string;
   github_sync_message?: string;
-  merged_by?: string;
-  merged_by_user?: PRUser;
+  merged_by?: string | null;
+  merged_by_user?: PRUser | null;
   merged_at?: string;
   merge_commit_hash?: string;
   base_commit_hash?: string;
@@ -81,8 +81,8 @@ export interface PRMergeResponse {
 export interface Review {
   id: string;
   pull_request_id: string;
-  reviewer_id: string;
-  reviewer?: PRUser;
+  reviewer_id: string | null;
+  reviewer?: PRUser | null;
   status: ReviewStatus;
   body?: string;
   github_review_id?: number;
@@ -102,8 +102,8 @@ export interface ReviewCreate {
 export interface Comment {
   id: string;
   pull_request_id: string;
-  author_id: string;
-  author?: PRUser;
+  author_id: string | null;
+  author?: PRUser | null;
   body: string;
   parent_id?: string;
   github_comment_id?: number;
@@ -130,8 +130,8 @@ export interface PRCommit {
   hash: string;
   short_hash: string;
   message: string;
-  author_name: string;
-  author_email: string;
+  author_name: string | null;
+  author_email: string | null;
   timestamp: string;
 }
 

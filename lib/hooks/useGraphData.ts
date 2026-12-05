@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useCallback, useEffect, useRef } from "react";
+import { getEntityGraph } from "@/lib/api/graph";
 import { projectOntologyApi, type OWLClassDetail } from "@/lib/api/client";
 import {
   buildGraphFromClassDetail,
@@ -9,7 +10,7 @@ import {
   isWellKnownIri,
 } from "@/lib/graph/buildGraphData";
 import { getLocalName } from "@/lib/utils";
-import type { GraphData } from "@/lib/graph/types";
+import type { GraphData, OntologyGraphEdge } from "@/lib/graph/types";
 
 const MAX_RESOLVED_NODES = 100;
 
@@ -31,6 +32,25 @@ export function clearGraphLookupCache(): void {
   notFoundByScope.clear();
 }
 
+function edgeKey({ edgeType, source, target, label }: OntologyGraphEdge): string {
+  const ends = [source, target];
+  if (edgeType === "equivalentClass" || edgeType === "disjointWith") ends.sort();
+  return JSON.stringify([edgeType, ...ends, edgeType === "relation" ? label : undefined]);
+}
+
+function mergeGraphData(server: GraphData, details: GraphData): GraphData {
+  const nodes = new Map(server.nodes.map(node => [node.id, node]));
+  for (const node of details.nodes) {
+    const serverNode = nodes.get(node.id);
+    nodes.set(node.id, serverNode && node.nodeType !== "external"
+      ? { ...node, ...serverNode }
+      : node);
+  }
+  const edges = new Map(details.edges.map(edge => [edgeKey(edge), edge]));
+  for (const edge of server.edges) edges.set(edgeKey(edge), edge);
+  return { nodes: [...nodes.values()], edges: [...edges.values()] };
+}
+
 interface UseGraphDataOptions {
   focusIri: string | null;
   projectId: string;
@@ -43,6 +63,7 @@ interface UseGraphDataOptions {
 interface UseGraphDataReturn {
   graphData: GraphData | null;
   isLoading: boolean;
+  error: string | null;
   expandNode: (iri: string) => void;
   resetGraph: () => void;
   resolvedCount: number;
@@ -58,6 +79,8 @@ export function useGraphData({
 }: UseGraphDataOptions): UseGraphDataReturn {
   const [graphData, setGraphData] = useState<GraphData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const serverGraphRef = useRef<GraphData | null>(null);
   const resolvedNodesRef = useRef<Map<string, OWLClassDetail>>(new Map());
   const generationRef = useRef(0);
   const pendingRef = useRef(new Map<string, Promise<OWLClassDetail | null>>());
@@ -290,9 +313,12 @@ export function useGraphData({
         }
       }
       externalIrisRef.current = external;
-      const data = buildGraphFromClassDetail(focus, resolvedNodesRef.current, mergedHints, entityTypes, external);
+      const details = buildGraphFromClassDetail(focus, resolvedNodesRef.current, mergedHints, entityTypes, external);
+      const server = serverGraphRef.current;
+      const data = server ? mergeGraphData(server, details) : details;
       setGraphData(data);
-      setResolvedCount(resolvedNodesRef.current.size);
+      const serverOnly = server?.nodes.filter(node => !resolvedNodesRef.current.has(node.id)) ?? [];
+      setResolvedCount(resolvedNodesRef.current.size + serverOnly.length);
     },
     [labelHints],
   );
@@ -313,24 +339,33 @@ export function useGraphData({
     pendingRef.current = new Map();
     setResolvedCount(0);
     setGraphData(null);
+    serverGraphRef.current = null;
+    setError(null);
     if (!focusIri) {
       setIsLoading(false);
       return;
     }
 
-    let cancelled = false;
+    const focus = focusIri;
+    const controller = new AbortController();
+    const { signal } = controller;
 
     async function loadGraph() {
       setIsLoading(true);
 
       try {
-        // Depth 0: focus node
-        const focusDetail = await fetchDetail(focusIri!);
-        if (cancelled || !focusDetail) {
-          if (!cancelled) {
-            // Even without detail, show a single-node graph
-            buildGraph(focusIri!);
-          }
+        const server = await getEntityGraph(projectId, focus, { branch, token: accessToken, signal });
+        if (signal.aborted) return;
+        serverGraphRef.current = server;
+
+        // Class details add relationships outside the server traversal and
+        // preserve expandable nodes, external links, and deprecation metadata.
+        // They also build the whole graph when the API serves no graph route.
+        const focusDetail = await fetchDetail(focus);
+        if (signal.aborted) return;
+        if (!focusDetail) {
+          if (!server) throw new Error("No graph source answered for the selected class");
+          buildGraph(focus);
           return;
         }
 
@@ -342,12 +377,12 @@ export function useGraphData({
           ...referenceTargets(focusDetail),
         ];
         const depth2Candidates = await fetchNeighbors(depth1Iris);
-        if (cancelled) return;
+        if (signal.aborted) return;
 
         // Depth 2: neighbors of neighbors (if initialDepth >= 2)
         if (initialDepth >= 2 && depth2Candidates.length > 0) {
           await fetchNeighbors(depth2Candidates);
-          if (cancelled) return;
+          if (signal.aborted) return;
         }
 
         // Label resolution pass: fetch details for any remaining unresolved
@@ -355,28 +390,30 @@ export function useGraphData({
         const unresolved = getUnresolvedReferenced();
         if (unresolved.length > 0) {
           await Promise.allSettled(unresolved.map((iri) => fetchDetail(iri)));
-          if (cancelled) return;
+          if (signal.aborted) return;
         }
 
         // Ancestry resolution: trace all displayed classes back to root
         await resolveAncestry();
-        if (cancelled) return;
+        if (signal.aborted) return;
 
         // Resolve labels for non-class entities (individuals/properties)
         if (failedIrisRef.current.size > 0) {
           await resolveNonClassLabels();
-          if (cancelled) return;
+          if (signal.aborted) return;
         }
 
-        buildGraph(focusIri!);
+        buildGraph(focus);
+      } catch {
+        if (!signal.aborted) setError("Could not load the relationship graph.");
       } finally {
-        if (!cancelled) setIsLoading(false);
+        if (!signal.aborted) setIsLoading(false);
       }
     }
 
     loadGraph();
     return () => {
-      cancelled = true;
+      controller.abort();
       generationRef.current = generation + 1;
     };
   }, [focusIri, accessToken, branch, fetchDetail, fetchNeighbors, getUnresolvedReferenced, referenceTargets, resolveAncestry, resolveNonClassLabels, buildGraph, initialDepth, projectId, resetRevision]);
@@ -441,8 +478,9 @@ export function useGraphData({
     notFoundIrisRef.current.clear();
     nonClassLabelsRef.current = new Map();
     setGraphData(null);
+    setError(null);
     setResolvedCount(0);
   }, []);
 
-  return { graphData, isLoading, expandNode, resetGraph, resolvedCount };
+  return { graphData, isLoading, error, expandNode, resetGraph, resolvedCount };
 }

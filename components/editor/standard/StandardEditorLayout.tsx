@@ -1,5 +1,6 @@
 "use client";
 
+import { useReviewNavigationGuard } from "@/components/review/ReviewModeProvider";
 import type { AcceptedSuggestionProvenance } from "@/lib/ontology/suggestionProvenance";
 
 import { useState, useMemo, useCallback, useEffect, useRef } from "react";
@@ -9,16 +10,26 @@ import { LLMBudgetBanner } from "@/components/editor/LLMBudgetBanner";
 import { LLMRoleBadge } from "@/components/editor/LLMRoleBadge";
 import { useLLMGate } from "@/lib/hooks/useLLMGate";
 import type { ProjectRole } from "@/lib/api/projects";
+import { BulkExpansionMenuContext, suggestionLockReason, type OnClassSuggest } from "@/components/editor/TreeNodeContextMenu";
+import { BulkExpansionDialog, useBulkExpansionControls } from "@/components/editor/suggestions/BulkExpansionDialog";
+import { BulkExpansionReview } from "@/components/editor/suggestions/BulkExpansionReview";
 import { ClassTree } from "@/components/editor/ClassTree";
-import { ClassDetailPanel, type TreeNodeFallback } from "@/components/editor/ClassDetailPanel";
+import { ClassDetailPanel, type TreeNodeFallback, type ClassSuggestionIntent } from "@/components/editor/ClassDetailPanel";
 import { EntityTabBar, type EntityTab } from "@/components/editor/standard/EntityTabBar";
+import { graphOffClassesMessage } from "@/lib/compare/format";
 import { PropertyTree } from "@/components/editor/standard/PropertyTree";
 import { IndividualList } from "@/components/editor/standard/IndividualList";
 import { PropertyDetailPanel } from "@/components/editor/PropertyDetailPanel";
 import { IndividualDetailPanel } from "@/components/editor/IndividualDetailPanel";
 import { ResizablePanelDivider } from "@/components/editor/ResizablePanelDivider";
 import { EntityTreeToolbar } from "@/components/editor/shared/EntityTreeToolbar";
+import { ChangedEntitiesProvider } from "@/components/editor/shared/ChangedEntitiesContext";
+import { RecentChangesTree } from "@/components/editor/shared/RecentChangesToggle";
+import { useReviewMode } from "@/components/review/ReviewModeProvider";
+import { ReviewGraphDetail, usePhoneGraphHeight } from "@/components/review/ReviewGraphDetail";
+import { useReviewDetailRef } from "@/lib/hooks/useReviewTree";
 import { TrustExplainer, mintingLockReason, type TrustGate } from "@/components/editor/TrustExplainer";
+import { useInvalidateChangedEntitiesAfterSave } from "@/lib/hooks/useChangedEntities";
 import { useTreeSearch } from "@/lib/hooks/useTreeSearch";
 import { useFilteredTree } from "@/lib/hooks/useFilteredTree";
 import { Share2, ArrowLeft } from "lucide-react";
@@ -65,6 +76,9 @@ import { extractTreeLabelMap } from "@/lib/graph/buildGraphData";
 import { useAnnounce } from "@/components/ui/ScreenReaderAnnouncer";
 
 export interface StandardEditorLayoutProps {
+  /** Review mode owns Tree versus Graph; when set, the review bar and URL control the graph pane. */
+  reviewView?: "tree" | "graph";
+  onReviewViewChange?: (view: "tree" | "graph") => void;
   projectId: string;
   accessToken?: string;
   activeBranch?: string;
@@ -129,6 +143,7 @@ export interface StandardEditorLayoutProps {
   isAnonymousProposalMode?: boolean;
 
   // LLM suggestion support
+  classAcceptanceLockedReason?: string;
   onAddSuggestedChild?: (iri: string, label: string, parentIri: string, provenance?: AcceptedSuggestionProvenance) => Promise<void>;
   /** Create a new PROPERTY entity from an accepted sub-property suggestion (B-1). */
   onAddSuggestedProperty?: (iri: string, label: string, parentIri: string, propertyType: "object" | "data" | "annotation", provenance?: AcceptedSuggestionProvenance) => Promise<void>;
@@ -188,14 +203,23 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
   // can never tell a contributor three different stories.
   const mintingLocked = trustGate?.locked === true;
   const mintingLockedReason = mintingLockReason(trustGate);
+  const classAcceptanceLockedReason = props.classAcceptanceLockedReason || mintingLockedReason || undefined;
   // Trusted suggesters mint through the suggestion branch rather than the
   // direct-edit path. Keep that affordance visible in suggestion mode; the
   // capability gate decides whether it is enabled.
   const canAddEntity = canEdit || isSuggestionMode;
 
+  // The editor supplies the update action even when a resumed session is read-only.
+  const isEditor = !!onUpdateClass;
+  useInvalidateChangedEntitiesAfterSave(projectId, accessToken, isEditor);
   const toast = useToast();
   const { announce } = useAnnounce();
   const llmGate = useLLMGate(projectId, userRole);
+  const llmSuggestionLockedReason = suggestionLockReason(llmGate);
+  const [suggestionIntent, setSuggestionIntent] = useState<ClassSuggestionIntent | null>(null);
+  const consumeSuggestionIntent = useCallback((intent: ClassSuggestionIntent) => {
+    setSuggestionIntent((current) => current === intent ? null : current);
+  }, []);
 
   // Suggestion store for pending count badge
   const pendingCount = useSuggestionStore((s) =>
@@ -294,7 +318,18 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
   const [treePanelWidth, setTreePanelWidth] = useState(320);
 
   // Graph view state
-  const [showGraph, setShowGraph] = useState(false);
+  const { reviewView, onReviewViewChange } = props;
+  // A removed class, or the old place of a moved one, reads from the base ref (KTD13).
+  const classDetailBranch = useReviewDetailRef(useReviewMode(), selectedIri, activeBranch);
+  const guardReviewNavigation = useReviewNavigationGuard();
+  const [ownShowGraph, setOwnShowGraph] = useState(false);
+  const showGraph = reviewView ? reviewView === "graph" : ownShowGraph;
+  const graphPaneRef = useRef<HTMLDivElement>(null);
+  usePhoneGraphHeight(graphPaneRef, !!reviewView && showGraph);
+  const setShowGraph = useCallback((show: boolean) => {
+    if (!reviewView) setOwnShowGraph(show);
+    else if (show !== (reviewView === "graph")) guardReviewNavigation(() => onReviewViewChange?.(show ? "graph" : "tree"));
+  }, [reviewView, onReviewViewChange, guardReviewNavigation]);
 
   // Entity tab state
   const [activeTab, setActiveTab] = useState<EntityTab>("classes");
@@ -311,7 +346,9 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     const handler = (iri: string, type?: string) => {
       // Always exit graph view first — otherwise the user clicks a lint issue
       // and stays staring at the graph instead of the entity they navigated to.
-      setShowGraph(false);
+      // Review keeps the view the reviewer chose while Previous and Next move.
+      if (!reviewView) setShowGraph(false);
+      else setMobileDismissedKey(null);
       if (type === "property") {
         setActiveTab("properties");
         setSelectedPropertyIri(iri);
@@ -332,7 +369,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
         entityNavigationRef.current = null;
       }
     };
-  }, [entityNavigationRef, navToNode]);
+  }, [entityNavigationRef, navToNode, reviewView, setShowGraph]);
 
   // Mirror the active-tab selection into the shared store so cross-page chrome
   // (e.g. the Viewer/Editor switcher, the side-page Back-to-project link via
@@ -393,6 +430,10 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
       : activeTab === "properties" ? selectedPropertyIri
         : selectedIndividualIri;
   const mobileKey = mobileSelectionKey(activeTab, activeSelectionIri);
+  const graphOffClasses = !!reviewView && activeTab !== "classes";
+  const activeSelectionLabel = !activeSelectionIri ? undefined
+    : activeTab !== "classes" ? treeLabelHints.get(activeSelectionIri) ?? getLocalName(activeSelectionIri)
+    : (selectedNodeFallback?.iri === activeSelectionIri ? selectedNodeFallback.label : treeLabelHints.get(activeSelectionIri)) ?? getLocalName(activeSelectionIri);
   const mobilePane = resolveMobilePane({
     selectedIri: activeSelectionIri,
     showGraph,
@@ -402,6 +443,23 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
   const paneVisibility = mobilePaneVisibility(mobilePane);
   const treePaneRef = useRef<HTMLDivElement>(null);
   const mobileBackRef = useRef<HTMLButtonElement>(null);
+  const bulkExpansion = useBulkExpansionControls({
+    nodes, projectId, branch: activeBranch ?? "main", accessToken, byoKey: byoEntry?.key, canUseLLM: llmGate.canUseLLM,
+    classAcceptanceLockedReason,
+    returnReviewFocus: () => {
+      const pane = treePaneRef.current;
+      const tree = pane?.querySelector<HTMLElement>('[role="tree"][tabindex="0"]');
+      const target = isSinglePaneViewport() && mobilePane === "detail" ? mobileBackRef.current : tree ?? pane;
+      target?.focus({ preventScroll: true });
+    },
+  });
+
+  useEffect(() => {
+    setSuggestionIntent((intent) => intent && (
+      intent.iri !== selectedIri || intent.projectId !== projectId || intent.branch !== activeBranch ||
+      activeTab !== "classes" || showGraph || (mobilePane === "tree" && isSinglePaneViewport())
+    ) ? null : intent);
+  }, [selectedIri, projectId, activeBranch, activeTab, showGraph, mobilePane]);
   const revealMobileTree = useCallback(() => {
     setShowGraph(false);
     setMobileDismissedKey(mobileKey);
@@ -418,7 +476,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
       const tree = pane.querySelector<HTMLElement>('[role="tree"][tabindex], [role="tree"]');
       (tree && tree.tabIndex >= 0 ? tree : pane).focus({ preventScroll: true });
     });
-  }, [mobileKey]);
+  }, [mobileKey, setShowGraph]);
   // On a phone the details sit on their own history entry (see
   // pushMobileDetailEntry), so the device's Back returns to the tree. The
   // on-screen Back control goes through history too, keeping the two in step.
@@ -501,24 +559,29 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     // detail pane's Back control so keyboard/screen-reader users follow.
     requestAnimationFrame(() => mobileBackRef.current?.focus({ preventScroll: true }));
   }, []);
-  const selectClassFromTree = useCallback((iri: string) => {
+  const selectClassFromTree = useCallback((iri: string) => guardReviewNavigation(() => {
     openMobileDetail();
     selectNode(iri);
-  }, [openMobileDetail, selectNode]);
-  const selectPropertyFromTree = useCallback((iri: string) => {
+  }), [guardReviewNavigation, openMobileDetail, selectNode]);
+  const suggestFromTree = useCallback<OnClassSuggest>((iri, kind) => {
+    setSuggestionIntent({ iri, kind, projectId, branch: activeBranch });
+    setShowGraph(false);
+    selectClassFromTree(iri);
+  }, [activeBranch, projectId, selectClassFromTree, setShowGraph]);
+  const selectPropertyFromTree = useCallback((iri: string) => guardReviewNavigation(() => {
     openMobileDetail();
     setSelectedPropertyIri(iri);
-  }, [openMobileDetail]);
-  const selectIndividualFromTree = useCallback((iri: string) => {
+  }), [guardReviewNavigation, openMobileDetail]);
+  const selectIndividualFromTree = useCallback((iri: string) => guardReviewNavigation(() => {
     openMobileDetail();
     setSelectedIndividualIri(iri);
-  }, [openMobileDetail]);
+  }), [guardReviewNavigation, openMobileDetail]);
 
   // A tab switch on a phone lands on that tab's list even when the tab kept a
   // selection from earlier: the visitor switched tabs to browse, and picking
   // an entity there opens its details. Programmatic navigation (lint issues,
   // entity links) goes through `setActiveTab` directly and still opens them.
-  const handleTabChange = useCallback((tab: EntityTab) => {
+  const handleTabChange = useCallback((tab: EntityTab) => guardReviewNavigation(() => {
     const tabSelection =
       tab === "classes" ? selectedIri
         : tab === "properties" ? selectedPropertyIri
@@ -526,15 +589,17 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
     setActiveTab(tab);
     setMobileDismissedKey(mobileSelectionKey(tab, tabSelection));
     if (isSinglePaneViewport()) setShowGraph(false);
-  }, [selectedIri, selectedPropertyIri, selectedIndividualIri]);
+  }), [guardReviewNavigation, selectedIri, selectedPropertyIri, selectedIndividualIri, setShowGraph]);
 
   const handleSearchSelect = (iri: string) => {
-    openMobileDetail();
-    baseSearchSelect(iri);
-    closeSearch();
+    guardReviewNavigation(() => {
+      openMobileDetail();
+      baseSearchSelect(iri);
+      closeSearch();
+    });
   };
 
-  return (
+  const layout = (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       {/* LLM Budget Banner — spans full width, above main content */}
       {!llmGate.isAnonymous && (
@@ -558,6 +623,10 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
         </div>
       )}
 
+      {bulkExpansion.dialog && <BulkExpansionDialog {...bulkExpansion.dialog} />}
+      <BulkExpansionReview {...bulkExpansion.review} isSuggestionMode={isSuggestionMode} onAddSuggestedChild={onAddSuggestedChild}
+        classAcceptanceLockedReason={classAcceptanceLockedReason} />
+
       <div className="flex min-h-0 flex-1">
       {/* Left Panel - Entity Tree/List with tabs */}
       <div
@@ -566,7 +635,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
         data-testid="standard-tree-pane"
         data-mobile-pane={mobilePane}
         className={cn(
-          "w-full flex-shrink-0 bg-white outline-hidden md:w-(--tree-panel-width) dark:bg-slate-800",
+          "flex w-full shrink-0 flex-col bg-white outline-hidden md:w-(--tree-panel-width) dark:bg-slate-800",
           paneVisibility.tree,
         )}
         style={{ "--tree-panel-width": `${treePanelWidth}px` } as React.CSSProperties}
@@ -595,94 +664,106 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
           isExpandingAll={activeTab === "classes" ? isExpandingAll : false}
         />
 
-        {/* Trust ladder (R8, AE2): the minting affordance above is disabled;
-            this is where a contributor learns how to un-disable it. */}
-        {trustGate && mintingLocked && canAddEntity && activeTab === "classes" && (
-          <div className="border-b border-slate-200 px-3 py-1.5 dark:border-slate-700">
-            <TrustExplainer gate={trustGate} />
-          </div>
-        )}
+        <RecentChangesTree
+          enabled={isEditor}
+          projectId={projectId}
+          branch={activeBranch}
+          accessToken={accessToken}
+          visible={activeTab === "classes"}
+        >
+          {/* Trust ladder (R8, AE2): the minting affordance above is disabled;
+              this is where a contributor learns how to un-disable it. */}
+          {trustGate && mintingLocked && canAddEntity && activeTab === "classes" && (
+            <div className="border-b border-slate-200 px-3 py-1.5 dark:border-slate-700">
+              <TrustExplainer gate={trustGate} />
+            </div>
+          )}
 
-        {/* Tab Content */}
-        <div className="h-[calc(100%-5.5rem)] overflow-y-auto">
-          {activeTab === "classes" && (
-            <>
-              {isTreeLoading && nodes.length === 0 ? (
-                <div className="flex h-32 items-center justify-center">
-                  <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary-200 border-t-primary-600" />
-                </div>
-              ) : treeError ? (
-                <div className="p-4">
-                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-center dark:border-red-900/50 dark:bg-red-900/20">
-                    <p className="text-sm text-red-700 dark:text-red-400">{treeError}</p>
+          {/* Tab Content */}
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {activeTab === "classes" && (
+              <>
+                {(!isEditor && !activeBranch) || (isTreeLoading && nodes.length === 0) ? (
+                  <div className="flex h-32 items-center justify-center">
+                    <div className="h-6 w-6 animate-spin rounded-full border-2 border-primary-200 border-t-primary-600" />
                   </div>
-                </div>
-              ) : nodes.length === 0 ? (
-                <div className="p-4 text-center">
-                  <p className="text-sm text-slate-500 dark:text-slate-400">
-                    No classes found in this ontology
-                  </p>
-                </div>
-              ) : (
-                <DraggableTreeWrapper
-                  isDragActive={dragState.isDragActive}
-                  draggedLabel={dragState.draggedLabel}
-                  dragMode={dragState.dragMode}
-                  onDragStart={handleDragStart}
-                  onDragOver={handleDragOver}
-                  onDragEnd={handleDragEnd}
-                  onDragCancel={handleDragCancel}
-                >
-                  <ClassTree
-                    nodes={nodes}
-                    selectedIri={selectedIri}
-                    onSelect={selectClassFromTree}
-                    onExpand={expandNode}
-                    onCollapse={collapseNode}
-                    onAddChild={canAddEntity ? (parentIri: string) => onAddEntity(parentIri) : undefined}
-                    addChildLocked={mintingLocked}
-                    addChildLockedReason={mintingLockedReason}
-                    onCopyIri={onCopyIri}
-                    onDelete={canEdit ? onDeleteClass : undefined}
-                    searchResults={showSearch ? searchResults : undefined}
-                    isSearching={isSearching}
-                    onSearchSelect={handleSearchSelect}
-                    searchQuery={searchQuery}
-                    draftIris={draftIris}
-                    suggestedIris={acceptedSuggestionIris}
-                    filteredTree={filteredNodes}
-                    isFilteredTreeBuilding={isFilteredTreeBuilding}
-                    filteredTreeTruncated={filteredTreeTruncated}
-                    dragState={!showSearch && (canEdit || isSuggestionMode) ? dragState : undefined}
-                    onDragEnterNode={handleDragEnterNode}
-                    onDragLeaveNode={handleDragLeaveNode}
-                  />
-                </DraggableTreeWrapper>
-              )}
-            </>
-          )}
+                ) : treeError ? (
+                  <div className="p-4">
+                    <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-center dark:border-red-900/50 dark:bg-red-900/20">
+                      <p className="text-sm text-red-700 dark:text-red-400">{treeError}</p>
+                    </div>
+                  </div>
+                ) : nodes.length === 0 ? (
+                  <div className="p-4 text-center">
+                    <p className="text-sm text-slate-500 dark:text-slate-400">
+                      No classes found in this ontology
+                    </p>
+                  </div>
+                ) : (
+                  <DraggableTreeWrapper
+                    isDragActive={dragState.isDragActive}
+                    draggedLabel={dragState.draggedLabel}
+                    dragMode={dragState.dragMode}
+                    onDragStart={handleDragStart}
+                    onDragOver={handleDragOver}
+                    onDragEnd={handleDragEnd}
+                    onDragCancel={handleDragCancel}
+                  >
+                    <BulkExpansionMenuContext.Provider value={bulkExpansion.menu}>
+                      <ClassTree
+                        nodes={nodes}
+                        selectedIri={selectedIri}
+                        onSelect={selectClassFromTree}
+                        onSuggest={suggestFromTree}
+                        suggestLockedReason={llmSuggestionLockedReason || classAcceptanceLockedReason}
+                        onExpand={expandNode}
+                        onCollapse={collapseNode}
+                        onAddChild={canAddEntity ? (parentIri: string) => onAddEntity(parentIri) : undefined}
+                        addChildLocked={mintingLocked}
+                        addChildLockedReason={mintingLockedReason}
+                        onCopyIri={onCopyIri}
+                        onDelete={canEdit ? onDeleteClass : undefined}
+                        searchResults={showSearch ? searchResults : undefined}
+                        isSearching={isSearching}
+                        onSearchSelect={handleSearchSelect}
+                        searchQuery={searchQuery}
+                        draftIris={draftIris}
+                        suggestedIris={acceptedSuggestionIris}
+                        filteredTree={filteredNodes}
+                        isFilteredTreeBuilding={isFilteredTreeBuilding}
+                        filteredTreeTruncated={filteredTreeTruncated}
+                        dragState={!showSearch && (canEdit || isSuggestionMode) ? dragState : undefined}
+                        onDragEnterNode={handleDragEnterNode}
+                        onDragLeaveNode={handleDragLeaveNode}
+                      />
+                    </BulkExpansionMenuContext.Provider>
+                  </DraggableTreeWrapper>
+                )}
+              </>
+            )}
 
-          {activeTab === "properties" && (
-            <PropertyTree
-              projectId={projectId}
-              accessToken={accessToken}
-              branch={activeBranch}
-              selectedIri={selectedPropertyIri}
-              onSelect={selectPropertyFromTree}
-              onNodesLoaded={setPropertyNodes}
-            />
-          )}
+            {activeTab === "properties" && (
+              <PropertyTree
+                projectId={projectId}
+                accessToken={accessToken}
+                branch={activeBranch}
+                selectedIri={selectedPropertyIri}
+                onSelect={selectPropertyFromTree}
+                onNodesLoaded={setPropertyNodes}
+              />
+            )}
 
-          {activeTab === "individuals" && (
-            <IndividualList
-              projectId={projectId}
-              accessToken={accessToken}
-              branch={activeBranch}
-              selectedIri={selectedIndividualIri}
-              onSelect={selectIndividualFromTree}
-            />
-          )}
-        </div>
+            {activeTab === "individuals" && (
+              <IndividualList
+                projectId={projectId}
+                accessToken={accessToken}
+                branch={activeBranch}
+                selectedIri={selectedIndividualIri}
+                onSelect={selectIndividualFromTree}
+              />
+            )}
+          </div>
+        </RecentChangesTree>
       </div>
 
       {/* Draggable Divider */}
@@ -708,19 +789,23 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             ref={mobileBackRef}
             type="button"
             data-testid="mobile-back-to-tree"
-            onClick={showMobileTree}
+            onClick={() => guardReviewNavigation(showMobileTree)}
             className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-primary-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 dark:text-primary-400 dark:hover:bg-slate-700"
           >
             <ArrowLeft aria-hidden="true" className="h-4 w-4" />
             {MOBILE_BACK_LABEL[activeTab] ?? "Back"}
           </button>
         </div>
-        <div className="max-md:min-h-0 max-md:flex-1 md:h-full">
-        {showGraph ? (
+        {/* In review the graph and the class it selects share the pane, so a clicked class shows its changes. */}
+        <div className={cn("max-md:min-h-0 max-md:flex-1 md:h-full", showGraph && reviewView && "max-md:pb-14 md:flex md:flex-col lg:flex-row")}>
+        {showGraph && (
           // Phones drop the fixed-height chain, but React Flow needs a definite
           // height: fill the viewport below the sticky header (4rem) and the
-          // sticky Back bar (~3.25rem).
-          <div data-testid="graph-pane" className="flex h-full flex-col max-md:h-[calc(100dvh-7.25rem)] max-md:min-h-80">
+          // sticky Back bar (~3.25rem). In review a phone gives the canvas what
+          // the screen has left above the docked sheet's one-line peek.
+          <div ref={graphPaneRef} data-testid="graph-pane" className={cn("flex h-full flex-col max-md:min-h-80", reviewView ? "min-w-0 max-md:h-[var(--review-graph-h,60dvh)] md:max-lg:h-3/5 lg:flex-1" : "max-md:h-[calc(100dvh-7.25rem)]")}>
+            {/* In review the bar's Tree, Graph, and List switch owns the view. */}
+            {!reviewView && (
             <div className="flex items-center gap-2 border-b border-slate-200 px-3 py-1.5 dark:border-slate-700">
               <button
                 onClick={() => setShowGraph(false)}
@@ -731,21 +816,30 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
                 Back to Details
               </button>
             </div>
+            )}
             <div className="min-h-0 flex-1">
               <OntologyGraph
-                focusIri={selectedIri}
+                // The graph draws the class hierarchy. A property or an individual under review
+                // gets a plain statement of that, not another class's graph beside its changes.
+                focusIri={graphOffClasses ? null : selectedIri}
+                emptyState={graphOffClasses ? graphOffClassesMessage(activeTab === "properties" ? "property" : "individual", activeSelectionIri ? activeSelectionLabel : undefined) : undefined}
                 projectId={projectId}
                 accessToken={accessToken}
                 branch={activeBranch}
                 labelHints={treeLabelHints}
-                onNavigateToClass={(iri) => {
-                  setShowGraph(false);
-                  navigateToNode(iri);
-                }}
+                // Clicking a node refocuses the graph; "Back to Details" leaves it.
+                onNavigateToClass={navigateToNode}
               />
             </div>
           </div>
-        ) : activeTab === "classes" ? (
+        )}
+        {(!showGraph || reviewView) && (
+        <ReviewGraphDetail
+          docked={showGraph}
+          iri={activeTab === "classes" ? selectedIri : graphOffClasses ? activeSelectionIri : null}
+          label={activeSelectionLabel}
+        >
+        {activeTab === "classes" ? (
           <ClassDetailPanel
             // Remount on selection change so internal edit-state and refs reset
             // cleanly — prevents the previous class's edit fields from bleeding
@@ -754,7 +848,7 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             projectId={projectId}
             classIri={selectedIri}
             accessToken={accessToken}
-            branch={activeBranch}
+            branch={classDetailBranch}
             onNavigateToClass={(iri) => navigateToNode(iri)}
             onCopyIri={onCopyIri}
             selectedNodeFallback={selectedNodeFallback}
@@ -768,9 +862,18 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             isProposeEditStarting={isProposeEditStarting}
             isAnonymousProposalMode={isAnonymousProposalMode}
             canUseLLM={llmGate.canUseLLM}
+            llmSuggestionLockedReason={llmSuggestionLockedReason}
             byoKey={byoEntry?.key}
             onAddSuggestedChild={onAddSuggestedChild}
+            classAcceptanceLockedReason={classAcceptanceLockedReason}
             autoSuggestAnnotationsOnMount={isAutoSuggesting}
+            autoSuggestOnMount={suggestionIntent}
+            onAutoSuggestConsumed={consumeSuggestionIntent}
+            restoreHiddenTreeFocus={() => {
+              if (!isSinglePaneViewport()) return false;
+              showMobileTree();
+              return true;
+            }}
             headerActions={selectedIri ? (
               <>
                 <BranchNavigator
@@ -835,10 +938,14 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             labelHints={treeLabelHintsRecord}
           />
         )}
+        </ReviewGraphDetail>
+        )}
         </div>
       </div>
 
       </div>{/* end flex min-h-0 flex-1 */}
     </div>
   );
+
+  return isEditor ? <ChangedEntitiesProvider>{layout}</ChangedEntitiesProvider> : layout;
 }

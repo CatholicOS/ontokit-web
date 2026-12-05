@@ -3,9 +3,11 @@
 import { useMemo } from "react";
 import { cn, getLocalName } from "@/lib/utils";
 import { EntityTree } from "@/components/editor/shared/EntityTree";
+import { ReviewTreePane } from "@/components/editor/shared/ReviewTreePane";
 import { classTreeNodesToEntityNodes } from "@/lib/ontology/types";
 import type { ClassTreeNode, EntityTreeNode } from "@/lib/ontology/types";
 import type { EntitySearchResult } from "@/lib/api/client";
+import type { OnClassSuggest } from "@/components/editor/TreeNodeContextMenu";
 import type { DragState } from "@/lib/hooks/useTreeDragDrop";
 
 interface ClassTreeProps {
@@ -18,6 +20,8 @@ interface ClassTreeProps {
   onCopyIri?: (iri: string) => void;
   onDelete?: (iri: string, label: string) => void;
   onViewInSource?: (iri: string) => void;
+  onSuggest?: OnClassSuggest;
+  suggestLockedReason?: string;
   /** Trust ladder (R8): minting is above this contributor's rung. */
   addChildLocked?: boolean;
   /** Plain-language reason shown on the disabled affordance (AE2). */
@@ -44,7 +48,30 @@ interface ClassTreeProps {
   onDragLeaveNode?: () => void;
 }
 
-export function ClassTree({
+function expandedIris(nodes: ClassTreeNode[], into: string[] = []) {
+  for (const node of nodes) {
+    if (!node.isExpanded) continue;
+    into.push(node.iri);
+    expandedIris(node.children, into);
+  }
+  return into;
+}
+
+/**
+ * The class tree. In review mode it shows the branches the draft changes, with
+ * the ordinary tree (marks on) behind the "Show every class" switch.
+ */
+export function ClassTree(props: ClassTreeProps) {
+  const { nodes, selectedIri, onSelect } = props;
+  const open = useMemo(() => expandedIris(nodes), [nodes]);
+  return (
+    <ReviewTreePane kind="class" selectedIri={selectedIri} onSelect={onSelect} expandedInFullTree={open}>
+      {(select) => <OrdinaryClassTree {...props} onSelect={select} />}
+    </ReviewTreePane>
+  );
+}
+
+function OrdinaryClassTree({
   nodes,
   selectedIri,
   onSelect,
@@ -54,6 +81,8 @@ export function ClassTree({
   onCopyIri,
   onDelete,
   onViewInSource,
+  onSuggest,
+  suggestLockedReason,
   addChildLocked,
   addChildLockedReason,
   searchResults,
@@ -104,6 +133,8 @@ export function ClassTree({
                   onExpand={onExpand}
                   onCollapse={onCollapse}
                   searchQuery={searchQuery}
+                  onSuggest={onSuggest}
+                  suggestLockedReason={suggestLockedReason}
                   enableKeyboardNav
                 />
                 {filteredTreeTruncated && (
@@ -158,6 +189,8 @@ export function ClassTree({
       onCopyIri={onCopyIri}
       onDelete={onDelete}
       onViewInSource={onViewInSource}
+      onSuggest={onSuggest}
+      suggestLockedReason={suggestLockedReason}
       addChildLocked={addChildLocked}
       addChildLockedReason={addChildLockedReason}
       draftIris={draftIris}

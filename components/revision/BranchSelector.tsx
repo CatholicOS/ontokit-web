@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useBranch } from "@/lib/context/BranchContext";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -31,6 +31,16 @@ interface BranchSelectorProps {
   canCreateBranch?: boolean;
   /** Whether the selector is read-only (e.g. unauthenticated users) */
   readOnly?: boolean;
+  /**
+   * A branch the editor moved to without the selector, as review mode does on
+   * entry and Exit. The selector follows; a switch it cannot make leaves it as it was.
+   */
+  requestedBranch?: string;
+  /**
+   * Why the member cannot switch branches right now, such as "Exit review to switch
+   * branches". The selector stays focusable and says so; `requestedBranch` still moves it.
+   */
+  lockedReason?: string;
 }
 
 export function BranchSelector({
@@ -38,7 +48,10 @@ export function BranchSelector({
   onBranchChange,
   canCreateBranch = false,
   readOnly = false,
+  requestedBranch,
+  lockedReason,
 }: BranchSelectorProps) {
+  const lockId = useId();
   const {
     branches,
     currentBranch,
@@ -55,7 +68,9 @@ export function BranchSelector({
     syncStatus,
   } = useBranch();
 
-  const [isOpen, setIsOpen] = useState(false);
+  const [openRequested, setIsOpen] = useState(false);
+  // A locked selector never shows its menu, even one left open when the lock arrived.
+  const isOpen = openRequested && !lockedReason;
   const [isCreating, setIsCreating] = useState(false);
   const [newBranchName, setNewBranchName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +83,14 @@ export function BranchSelector({
       onBranchChange?.(currentBranch);
     }
   }, [currentBranch, onBranchChange]);
+
+  useEffect(() => {
+    if (!requestedBranch || requestedBranch === currentBranch) return;
+    // Review is a visit, not a choice of working branch: the saved preference stays put.
+    void switchBranch(requestedBranch, { persist: false }).catch(() => undefined);
+    // Only a new request moves the selector; a later manual switch stands.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedBranch]);
 
   const handleSwitchBranch = async (name: string) => {
     if (name === currentBranch) {
@@ -126,10 +149,14 @@ export function BranchSelector({
         size="sm"
         className={cn(
           "gap-2",
-          isFeatureBranch && "border-amber-500 text-amber-600 dark:text-amber-400"
+          isFeatureBranch && "border-amber-500 text-amber-600 dark:text-amber-400",
+          lockedReason && "cursor-not-allowed opacity-70"
         )}
-        onClick={() => !readOnly && setIsOpen(!isOpen)}
+        onClick={() => !readOnly && !lockedReason && setIsOpen(!isOpen)}
         disabled={isLoading || readOnly}
+        aria-disabled={lockedReason ? true : undefined}
+        aria-describedby={lockedReason ? lockId : undefined}
+        title={lockedReason}
       >
         <GitBranch className="h-4 w-4" />
         <span className="max-w-32 truncate">{currentBranch}</span>
@@ -158,6 +185,7 @@ export function BranchSelector({
         )}
         {!readOnly && <ChevronDown className="h-4 w-4" />}
       </Button>
+      {lockedReason && <span id={lockId} className="sr-only">{lockedReason}</span>}
 
       {branchListError && (
         <div role="alert" className="mt-2 flex items-center gap-2 text-sm text-red-600 dark:text-red-400">

@@ -57,10 +57,11 @@ vi.mock("lucide-react", () => ({
   Copy: () => <span data-testid="icon-copy" />,
   Code: () => <span data-testid="icon-code" />,
   Trash2: () => <span data-testid="icon-trash" />,
+  Sparkles: () => <span />,
   Lock: () => <span data-testid="icon-lock" />,
 }));
 
-import { TreeNodeContextMenu } from "@/components/editor/TreeNodeContextMenu";
+import { BulkExpansionMenuContext, TreeNodeContextMenu } from "@/components/editor/TreeNodeContextMenu";
 
 const baseNode = { iri: "http://example.org/ontology#Person", label: "Person" };
 
@@ -68,6 +69,58 @@ describe("TreeNodeContextMenu", () => {
   beforeEach(() => {
     capturedItems = [];
     _separatorCount = 0;
+  });
+
+  it("gates bulk expansion on AI access and loaded subclasses", () => {
+    const open = vi.fn();
+    const child = { iri: "https://example.org/Child", label: "Child" };
+    const renderMenu = (targets: typeof child[], reason?: string) => (
+      <BulkExpansionMenuContext.Provider value={{ getTargets: () => targets, open }}>
+        <TreeNodeContextMenu node={baseNode} onSuggest={vi.fn()} suggestLockedReason={reason} />
+      </BulkExpansionMenuContext.Provider>
+    );
+    const item = () => screen.getByRole<HTMLButtonElement>("button", { name: "Suggest subclasses for each subclass…" });
+
+    const { rerender } = render(renderMenu([child], "Your project role does not allow AI suggestions."));
+    expect(item().disabled).toBe(true);
+    expect(screen.getByText("Your project role does not allow AI suggestions.")).toBeDefined();
+    rerender(renderMenu([]));
+    expect(item().disabled).toBe(true);
+    expect(screen.getByText("This class has no subclasses.")).toBeDefined();
+    rerender(
+      <BulkExpansionMenuContext.Provider value={{ getTargets: () => [], open }}>
+        <TreeNodeContextMenu node={{ ...baseNode, hasChildren: true }} onSuggest={vi.fn()} />
+      </BulkExpansionMenuContext.Provider>,
+    );
+    expect(item().disabled).toBe(true);
+    expect(screen.getByText("Expand this class in the tree to choose its subclasses.")).toBeDefined();
+    rerender(renderMenu([child]));
+    expect(item().disabled).toBe(false);
+    fireEvent.click(item());
+    expect(open).toHaveBeenCalledExactlyOnceWith(baseNode.iri, [child]);
+  });
+
+  it("offers generation only when a callback is provided and passes the selected kind", () => {
+    const onSuggest = vi.fn();
+    const { rerender } = render(<TreeNodeContextMenu node={baseNode} />);
+    expect(screen.queryByRole("button", { name: "Suggest Subclasses" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Suggest Siblings" })).toBeNull();
+    rerender(<TreeNodeContextMenu node={baseNode} onSuggest={onSuggest} />);
+    fireEvent.click(screen.getByRole("button", { name: "Suggest Subclasses" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest Siblings" }));
+    expect(onSuggest.mock.calls).toEqual([[baseNode.iri, "children"], [baseNode.iri, "siblings"]]);
+  });
+
+  it("locks both generation items and shows the reason", () => {
+    const onSuggest = vi.fn();
+    render(<TreeNodeContextMenu node={baseNode} onSuggest={onSuggest} suggestLockedReason="AI budget exhausted." />);
+    for (const name of ["Suggest Subclasses", "Suggest Siblings"]) {
+      const item = screen.getByRole("button", { name }) as HTMLButtonElement;
+      expect(item.disabled).toBe(true);
+      fireEvent.click(item);
+    }
+    expect(screen.getByText("AI budget exhausted.")).toBeDefined();
+    expect(onSuggest).not.toHaveBeenCalled();
   });
 
   // ── Rendering with all callbacks ─────────────────────────────────

@@ -58,7 +58,11 @@ interface BranchContextValue {
   // Actions
   refreshBranches: () => Promise<void>;
   createBranch: (name: string, fromBranch?: string) => Promise<BranchInfo>;
-  switchBranch: (name: string) => Promise<void>;
+  /**
+   * `persist: false` moves this tab only: the member's saved branch (session
+   * storage and the server preference) stays as it was. Review mode uses it.
+   */
+  switchBranch: (name: string, options?: { persist?: boolean }) => Promise<void>;
   deleteBranch: (name: string, force?: boolean) => Promise<void>;
   setPendingChanges: (pending: boolean) => void;
 }
@@ -197,7 +201,7 @@ export function BranchProvider({
   );
 
   const switchBranch = useCallback(
-    async (name: string) => {
+    async (name: string, options?: { persist?: boolean }) => {
       if (!canWrite) {
         throw new Error("Authentication required to switch branches");
       }
@@ -215,6 +219,7 @@ export function BranchProvider({
       }
 
       setCurrentBranch(name);
+      if (options?.persist === false) return;
       setStoredBranch(projectId, name);
 
       // Fire-and-forget: persist to DB for cross-session restore
@@ -266,6 +271,15 @@ export function BranchProvider({
   return (
     <BranchContext.Provider value={value}>{children}</BranchContext.Provider>
   );
+}
+
+/**
+ * The project's default branch once the branch list has loaded. `undefined` while it
+ * loads, when it failed to load, and outside a provider, so a caller never acts on a guess.
+ */
+export function useDefaultBranch(): string | undefined {
+  const context = useContext(BranchContext);
+  return context && !context.isLoading && !context.error ? context.defaultBranch : undefined;
 }
 
 export function useBranch(): BranchContextValue {
