@@ -179,6 +179,7 @@ vi.mock("@/lib/context/ToastContext", () => ({
 vi.mock("@/lib/context/BranchContext", () => ({
   BranchProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   branchQueryKeys: { list: () => ["branches"] },
+  useDefaultBranch: () => "main",
 }));
 
 vi.mock("@/lib/stores/editorModeStore", () => ({
