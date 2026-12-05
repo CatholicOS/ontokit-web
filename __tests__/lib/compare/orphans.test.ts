@@ -4,6 +4,7 @@ import { ApiError } from "@/lib/api/client";
 import {
   allowedPolicies,
   cascadeOfError,
+  cascadeRefused,
   overturnNote,
   readCascade,
   invalidOrphanParent,
@@ -193,5 +194,14 @@ describe("cascade counts", () => {
     expect(rememberedApplies("reject_descendants", [gecko], "reject", { changes: 3, will_overwrite: { accepted: 1 } })).toBe(false);
     expect(rememberedApplies("reject_descendants", [gecko], "reject", { changes: 3, will_overwrite: { accepted: 0 } })).toBe(true);
     expect(rememberedApplies("reparent", [gecko], "reject", { changes: 3, will_overwrite: { accepted: 1 } })).toBe(true);
+  });
+
+  it("reads the cascade a count_mismatch refusal carries, only when it overturns an acceptance", () => {
+    const cascade = { changes: 4, will_overwrite: { accepted: 2, rejected: 0 } };
+    expect(cascadeRefused(error(409, { code: "count_mismatch", will_overwrite: 3, cascade }))).toEqual(cascade);
+    // A bulk overwrite count that moved carries no cascade and keeps its own path.
+    expect(cascadeRefused(error(409, { code: "count_mismatch", will_overwrite: 3 }))).toBeUndefined();
+    expect(cascadeRefused(error(409, { code: "count_mismatch", cascade: { changes: 4, will_overwrite: { accepted: 0 } } }))).toBeUndefined();
+    expect(cascadeRefused(error(422, { code: "count_mismatch", cascade }))).toBeUndefined();
   });
 });

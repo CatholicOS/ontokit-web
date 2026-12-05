@@ -220,7 +220,9 @@ function OrphanDialogBody({ prompt, session, projectId, accessToken, branch }: O
             <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
             {prompt.again === "refs_moved"
               ? "The draft changed before your choice saved. Check the list, then choose again."
-              : "That choice no longer fits these classes. Choose again."}
+              : prompt.again === "overturns"
+                ? "Rejecting the children now overturns changes you accepted. Nothing was saved. Check the count, then choose again."
+                : "That choice no longer fits these classes. Choose again."}
           </p>
         )}
 

@@ -31,6 +31,7 @@ import { changeSummary, countLabel, describeFilters } from "@/lib/compare/format
 import { loadMoveAdjustment } from "@/lib/compare/decisionUnits";
 import {
   cascadeOfError,
+  cascadeRefused,
   invalidOrphanParent,
   orphanAnnouncement,
   orphansNeedingDecision,
@@ -95,7 +96,7 @@ export interface OrphanPrompt {
   /** What rejecting the children too would add, when the API reports it. */
   cascade?: OrphanCascade;
   /** Why the dialog is back after a choice: the draft moved, or the API refused the policy. */
-  again?: "refs_moved" | "policy_refused";
+  again?: "refs_moved" | "policy_refused" | "overturns";
   /** `parent`: the picker's target was refused. `retry`: the draft write failed and can be sent again. */
   problem?: { kind: "parent" | "retry"; message: string };
 }
@@ -499,6 +500,12 @@ export function useReviewSession({
         }
         return hold(stranded, preview, { cascade: cascadeOfError(failure), ...(orphan ? { again: "policy_refused" as const } : {}) });
       }
+      const overturned = orphan?.policy === "reject_descendants" && !orphan.overwrite ? cascadeRefused(failure) : undefined;
+      if (overturned) {
+        // An acceptance landed after the preview: nothing was stored. Show the count and ask again.
+        const preview = await backend.previewDecisions(target, request);
+        if (preview.orphans?.length) return hold(preview.orphans, preview, { again: "overturns", cascade: preview.cascade ?? overturned });
+      }
       if (orphan && prompt) {
         const problem = orphanProblem(failure);
         if (problem) {
@@ -700,6 +707,16 @@ export function useReviewSession({
           kind: "bulk", decision, confirmation: again && { ...describe(again), moveDelta: confirmed?.moveDelta }, cascade: cascadeOfError(failure),
           ...(orphan ? { again: "policy_refused" as const } : {}),
         });
+      }
+      const overturned = orphan?.policy === "reject_descendants" && !orphan.overwrite ? cascadeRefused(failure) : undefined;
+      if (overturned) {
+        // An acceptance landed after the preview: nothing was stored. Show the count and ask again.
+        const again = await backend.previewDecisions(target, request);
+        if (again.orphans?.length) {
+          return askOrphans(target, again.orphans, { options }, {
+            kind: "bulk", decision, confirmation: { ...describe(again), moveDelta: confirmed?.moveDelta }, cascade: again.cascade ?? overturned, again: "overturns",
+          });
+        }
       }
       const problem = orphan && prompt ? orphanProblem(failure) : undefined;
       if (problem) {

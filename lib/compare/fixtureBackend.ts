@@ -368,7 +368,8 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
     return found;
   }
   function cascadeOf(decision: CompareDecision, orphans: Orphan[], planned: Viewed[]): OrphanCascade | undefined {
-    if (decision !== "rejected" || !orphans.length) return undefined;
+    // As the API: no cascade for an acceptance, or when an orphan is a class the ontology already holds.
+    if (decision !== "rejected" || !orphans.length || orphans.some((orphan) => !orphan.added_in_draft)) return undefined;
     const items = cascadeItems(orphans, planned);
     return { changes: items.length, will_overwrite: { accepted: items.filter((item) => acceptedNow(item.change_id)).length, rejected: 0 } };
   }
@@ -400,7 +401,10 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       const cascade = cascadeItems(orphans, planned);
       // Overturning an acceptance the reviewer already made needs their say-so.
       const overturned = cascade.filter((item) => acceptedNow(item.change_id)).length;
-      if (overturned && !options?.overwrite) throw apiError(409, { code: "count_mismatch", will_overwrite: overturned });
+      if (overturned && !options?.overwrite) throw apiError(409, {
+        code: "count_mismatch", will_overwrite: 0,
+        cascade: { changes: cascade.length, will_overwrite: { accepted: overturned, rejected: 0 } },
+      });
       for (const item of cascade) add(item, "rejected");
       return { extra, commit: undefined };
     }
