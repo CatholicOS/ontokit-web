@@ -75,6 +75,7 @@ function stubApi() {
     if (!path) return json({ id: "project-1", user_role: reviewRole });
     if (path === "/branches") return json({ items: [{ name: COMPARE_DEMO_BASE }, { name: COMPARE_DEMO_HEAD }, { name: alternateHead }], default_branch: COMPARE_DEMO_BASE });
     if (path === "/compare") {
+      if (failCompare === 404) return json({ detail: "Not Found" }, 404);
       if (failCompare) return new Response("boom", { status: failCompare });
       const params = url.searchParams;
       if (maxApiPageSize && Number(params.get("limit")) > maxApiPageSize) {
@@ -666,6 +667,16 @@ describe("Compare page", () => {
     await user.click(screen.getByRole("button", { name: "Retry refresh" }));
     await waitFor(() => expect(screen.getAllByRole("button", { name: /^Accept:/ })[0]).toHaveProperty("disabled", false));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("explains an API release that has no compare route", async () => {
+    failCompare = 404;
+    renderPage();
+    expect(await screen.findByText("Compare is not available on this server")).toBeTruthy();
+    expect(screen.getByText("This server runs an API release without Compare. Update the API, then retry.")).toBeTruthy();
+    expect(screen.queryByText("These branches could not be compared")).toBeNull();
+    // Review in Tree and Review in Graph read the same missing routes, so the page withholds them.
+    expect(screen.queryByRole("navigation", { name: "Review views" })).toBeNull();
   });
 
   it("shows an error with retry, and an empty state when filters match nothing", async () => {

@@ -21,7 +21,9 @@ export interface FieldChange {
   after: string[] | boolean | null;
 }
 
-export interface OriginChangeEvent extends Omit<ChangeEvent, "user_name" | "commit_hash" | "old_values" | "new_values"> {
+export interface OriginChangeEvent extends Omit<ChangeEvent, "user_id" | "user_name" | "commit_hash" | "old_values" | "new_values"> {
+  /** Null for readers who are not project members: the API withholds authorship. */
+  user_id: string | null;
   user_name: string | null;
   commit_hash: string | null;
   old_values: Record<string, unknown> | null;

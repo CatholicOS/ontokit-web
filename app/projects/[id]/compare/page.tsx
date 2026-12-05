@@ -271,7 +271,9 @@ export default function ComparePage() {
 
   const refs = refsQuery.data?.refs ?? [];
   const error = compare.error;
-  const notFound = error instanceof ApiError && (error.status === 404 || error.status === 422);
+  // A router's bare 404 means this API release has no compare route; the route's own 404s name what is missing.
+  const unsupported = error instanceof ApiError && error.status === 404 && error.detail === "Not Found";
+  const notFound = !unsupported && error instanceof ApiError && (error.status === 404 || error.status === 422);
   const oversized = error instanceof ApiError && error.status === 413;
   const canShrinkPage = isOversizedPage(error) && pageSize > 1;
   const shrinkPage = () => setPageSize((size) => Math.max(1, Math.floor(size / 2)));
@@ -298,7 +300,7 @@ export default function ComparePage() {
               Review each change the draft makes to the original. Accepted changes go into a pull request; rejected changes stay out.
             </p>
           </div>
-          {base && head && (
+          {base && head && !unsupported && (
             <nav aria-label="Review views" className="flex gap-2">
               {(["tree", "graph"] as const).map((view) => (
                 <Link
@@ -387,8 +389,9 @@ export default function ComparePage() {
           <div className="space-y-3 rounded-lg border border-slate-200 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
             <p className="flex items-center justify-center gap-2 text-sm font-medium text-red-700 dark:text-red-400">
               <AlertTriangle aria-hidden="true" className="h-4 w-4" />
-              {notFound ? "These branches could not be compared" : "Failed to load changes"}
+              {unsupported ? "Compare is not available on this server" : notFound ? "These branches could not be compared" : "Failed to load changes"}
             </p>
+            {unsupported && <p className="text-sm text-slate-600 dark:text-slate-400">This server runs an API release without Compare. Update the API, then retry.</p>}
             {(notFound || oversized) && <p className="text-sm text-slate-600 dark:text-slate-400">{getApiErrorMessage(error, "Check that both branches still exist.")}</p>}
             <Button type="button" size="sm" onClick={canShrinkPage ? shrinkPage : () => void compare.refetch()}>
               {canShrinkPage ? "Try smaller page" : "Retry"}

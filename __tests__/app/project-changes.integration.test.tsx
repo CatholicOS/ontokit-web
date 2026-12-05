@@ -713,6 +713,31 @@ describe("project Changes page", () => {
     expect(within(row).getAllByText("System").length).toBeGreaterThan(0);
   });
 
+  it("omits authorship the API withholds from signed-out readers and non-members", async () => {
+    const redact = (item: typeof lease) => ({
+      ...item, authors: [], events: item.events.map((event) => ({ ...event, user_id: null, user_name: null })),
+    });
+    const systemRun = {
+      ...redact(lease), entity_iri: "https://example.org/onto#Imported", label: "Imported", origins: ["system" as const],
+      events: [{ ...lease.events[0], id: "import", user_id: null, user_name: null, origin: "system" as const }],
+    };
+    respond = () => json({
+      ...changes, summary: { ...changes.summary, authors: [] }, items: [redact(lease), systemRun],
+    });
+    navigation.search = "?author=ada";
+    render(page());
+
+    for (const name of ["Lease", "Imported"]) {
+      const row = (await screen.findByRole("link", { name })).closest("li")!;
+      fireEvent.click(within(row).getByRole("button", { name: `Details for ${name}` }));
+      expect(within(row).getByRole("heading", { name: "Events" })).toBeDefined();
+      expect(row.textContent).not.toMatch(/undefined|null|Unknown author|Run by|Participants/);
+    }
+    expect(screen.queryByRole("group", { name: "Author" })).toBeNull();
+    // A shared link's author filter never reaches the API, which answers it with 403 for these readers.
+    expect(requests.every((params) => !params.has("author"))).toBe(true);
+  });
+
   it("explains a change outside the tracked fields", async () => {
     respond = () => json({
       ...changes,

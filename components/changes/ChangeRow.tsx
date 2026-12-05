@@ -42,8 +42,14 @@ const EVENT_LABELS: Record<ChangeEventType, string> = {
   deprecate: "Deprecated",
 };
 
-export function changeAuthorLabel({ user_id, user_name }: EntityChange["authors"][number]) {
+export function changeAuthorLabel({ user_id, user_name }: { user_id: string | null; user_name: string | null }) {
   return user_id === "system" ? "System" : user_name || user_id || "Unknown author";
+}
+
+/** Null when the API withheld authorship, so the row omits the author instead of guessing. */
+function eventAuthorLabel(event: EntityChange["events"][number]) {
+  if (event.user_id == null && !event.user_name) return null;
+  return `${event.origin === "system" && event.user_id !== "system" ? "Run by " : ""}${changeAuthorLabel(event)}`;
 }
 
 function ChangeTime({ timestamp, referenceTime }: { timestamp: string; referenceTime: number }) {
@@ -229,19 +235,20 @@ export function ChangeRow({
                 </p>
               )}
               <ul className="space-y-2">
-                {item.events.map((event) => (
+                {item.events.map((event) => {
+                  const author = eventAuthorLabel(event);
+                  return (
                   <li key={event.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
                     <span className="font-medium text-slate-800 dark:text-slate-200">
                       {EVENT_LABELS[event.event_type] || event.event_type}
                     </span>
-                    <span className="wrap-break-word">
-                      {event.origin === "system" && event.user_id !== "system" ? "Run by " : ""}{changeAuthorLabel(event)}
-                    </span>
+                    {author && <span className="wrap-break-word">{author}</span>}
                     <ChangeTime timestamp={event.created_at} referenceTime={referenceTime} />
                     <OriginBadge origin={event.origin} />
                     {event.origin_model && <span className="wrap-break-word">{event.origin_model}</span>}
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </div>
           </div>

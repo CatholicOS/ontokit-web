@@ -33,8 +33,8 @@ describe("changesApi", () => {
     expect(new Headers(init.headers).has("Authorization")).toBe(false);
   });
 
-  it("types nullable event metadata and the required actor ID as returned by the feed", () => {
-    expectTypeOf<OriginChangeEvent["user_id"]>().toEqualTypeOf<string>();
+  it("types nullable event metadata, and the actor ID the feed withholds from non-members", () => {
+    expectTypeOf<OriginChangeEvent["user_id"]>().toEqualTypeOf<string | null>();
     expectTypeOf<OriginChangeEvent["commit_hash"]>().toEqualTypeOf<string | null>();
     expectTypeOf<OriginChangeEvent["old_values"]>().toEqualTypeOf<Record<string, unknown> | null>();
     expectTypeOf<OriginChangeEvent["new_values"]>().toEqualTypeOf<Record<string, unknown> | null>();
