@@ -82,19 +82,22 @@ export function needsParentText(info: ReviewRowInfo) {
   return info.selfNeedsParent ? `Needs parent; ${inside}` : inside;
 }
 
-/** A solid mark on the class that needs a parent; an outlined one on the branches above it. */
+/**
+ * A solid mark on the class that needs a parent; an outlined one on the branches above it.
+ * The mark is a glyph with its words in the name and tooltip: at the tree's width, written
+ * words pushed the class's own label out of the row.
+ */
 export function ReviewNeedsParentMark({ info }: { info: ReviewRowInfo }) {
   const text = needsParentText(info);
   if (!text) return null;
   return (
     <span role="img" aria-label={text} title={text} data-testid="review-row-needs-parent" className={cn(
-      "flex h-4 shrink-0 items-center gap-0.5 rounded-[3px] px-1 text-[11px] font-semibold leading-none",
+      "flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px]",
       info.selfNeedsParent
         ? "bg-amber-200 text-amber-950 ring-1 ring-inset ring-amber-700 dark:bg-amber-900/60 dark:text-amber-100 dark:ring-amber-400"
         : "text-amber-800 dark:text-amber-300",
     )}>
       <Unlink aria-hidden="true" strokeWidth={2.5} className="h-3 w-3" />
-      {info.selfNeedsParent && <span className="max-lg:sr-only">Needs parent</span>}
     </span>
   );
 }
