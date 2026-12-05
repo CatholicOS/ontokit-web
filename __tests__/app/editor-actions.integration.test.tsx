@@ -636,12 +636,16 @@ describe("editor review actions", () => {
       } else {
         fireEvent.click(within(screen.getByRole("treeitem", { name: /^Person$/ })).getByText("Person"));
         target = screen.getByTestId("mobile-back-to-tree");
+        // On a narrow screen, opening a class moves focus to the back button. Wait for that move,
+        // or it can land after Close review takes focus and swallow the Enter below.
+        await waitFor(() => expect(document.activeElement).toBe(target));
       }
       const close = within(review).getByRole("button", { name: "Close review" });
       await waitFor(() => expect(document.activeElement).not.toBe(document.body));
       close.focus();
+      expect(document.activeElement).toBe(close);
       await userEvent.keyboard("{Enter}");
-      expect(screen.queryByRole("region", { name: "Bulk expansion review" })).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Bulk expansion review" })).toBeNull());
       await waitFor(() => expect(document.activeElement).toBe(target));
     });
   });
