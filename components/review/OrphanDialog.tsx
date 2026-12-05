@@ -20,6 +20,7 @@ import {
   cascadeOverturns,
   parentChoices,
   policyDescription,
+  policyWrites,
   recommendationReason,
   recommendedPolicy,
   rejectChildrenBlocked,
@@ -77,7 +78,10 @@ function OrphanDialogBody({ prompt, session, projectId, accessToken, branch }: O
   const selected = prompt.item ? [prompt.item.change_id] : [];
   const count = orphanWriteCount(policy, orphans, confirmation?.preview, selected, prompt.cascade);
   const overturns = overturnNote(prompt.cascade);
-  const context = confirmation ? confirmationCopy(confirmation).lines : [];
+  // The option's own lines state the dependent changes, so the shared copy leaves its closure line out.
+  const context = confirmation ? confirmationCopy(confirmation, { closure: false }).lines : [];
+  const writes = guard === "reject" ? policyWrites(policy, prompt, confirmation?.preview, prompt.cascade) : [];
+  const choosing = prompt.intent === "choose_parent";
   const blocked = rejectChildrenBlocked(orphans);
   const shown = expanded ? orphans : orphans.slice(0, ORPHAN_LIST_LIMIT);
   const hidden = orphans.length - shown.length;
@@ -209,9 +213,11 @@ function OrphanDialogBody({ prompt, session, projectId, accessToken, branch }: O
         <DialogHeader className="pr-6 text-left">
           <DialogTitle className="text-base leading-snug">{orphanTitle(prompt)}</DialogTitle>
           <DialogDescription className="text-slate-600 dark:text-slate-300">
-            {guard === "accept"
-              ? `A class needs a parent to reach the pull request. Move ${many ? "them" : "it"} under another class to accept ${many ? "them" : "it"}. Nothing is saved until you choose.`
-              : `Choose what happens to ${many ? "them" : "it"}. Nothing is saved until you choose.`}
+            {choosing
+              ? `The review moves a class only as part of accepting it. This accepts ${orphans[0].label}${prompt.item?.change_type === "entity_added" ? "" : ", this change,"} and the new parent link; its other changes stay undecided. Nothing is saved until you choose.`
+              : guard === "accept"
+                ? `A class needs a parent to reach the pull request. Move ${many ? "them" : "it"} under another class to accept ${many ? "them" : "it"}. Nothing is saved until you choose.`
+                : `Choose what happens to ${many ? "them" : "it"}. Nothing is saved until you choose.`}
           </DialogDescription>
         </DialogHeader>
 
@@ -220,7 +226,9 @@ function OrphanDialogBody({ prompt, session, projectId, accessToken, branch }: O
             <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
             {prompt.again === "refs_moved"
               ? "The draft changed before your choice saved. Check the list, then choose again."
-              : "That choice no longer fits these classes. Choose again."}
+              : prompt.again === "overturns"
+                ? "Rejecting the children now overturns changes you accepted. Nothing was saved. Check the count, then choose again."
+                : "That choice no longer fits these classes. Choose again."}
           </p>
         )}
 
@@ -251,6 +259,13 @@ function OrphanDialogBody({ prompt, session, projectId, accessToken, branch }: O
               {(["reject_descendants", "reparent", "leave_undecided"] as const).map(option)}
             </div>
           </fieldset>
+        )}
+
+        {writes.length > 0 && (
+          <p data-testid="orphan-writes" aria-live="polite" className="text-sm text-slate-800 dark:text-slate-200">
+            <span className="font-semibold">{POLICY_LABELS[policy].replace("…", "")}: </span>
+            {writes.join(" ")}
+          </p>
         )}
 
         {context.length > 0 && guard === "reject" && (

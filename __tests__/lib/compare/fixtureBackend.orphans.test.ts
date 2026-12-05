@@ -194,7 +194,8 @@ describe("fixture backend: orphans", () => {
     expect(preview.cascade?.will_overwrite?.accepted).toBe(2);
     const refused = await detail(backend.setDecisions(pair, reject(sublease), { orphan_policy: "reject_descendants" }));
     expect(refused.status).toBe(409);
-    expect(refused.detail).toMatchObject({ code: "count_mismatch", will_overwrite: 2 });
+    // The API's shape: the top-level count is the direct plan's; the cascade names the overturned acceptances.
+    expect(refused.detail).toMatchObject({ code: "count_mismatch", cascade: { changes: 4, will_overwrite: { accepted: 2, rejected: 0 } } });
     const result = await backend.setDecisions(pair, reject(sublease), { orphan_policy: "reject_descendants", overwrite: true });
     expect(result.updated).toBe(10);
     expect((await load()).pick("Commercial sublease", "label_added").decision?.decision).toBe("rejected");

@@ -1,6 +1,6 @@
 import type { CompareDecision, CompareItem, DecisionPreview, Orphan, OrphanCascade, OrphanParentSuggestion, OrphanPolicy } from "@/lib/api/compare";
 import { ApiError } from "@/lib/api/client";
-import { countLabel } from "./format";
+import { countLabel, nameList } from "./format";
 
 /**
  * The rules behind the "classes left without a parent" dialog: which policies
@@ -26,6 +26,15 @@ export interface OrphanChoice {
 export function cascadeOfError(error: unknown): OrphanCascade | undefined {
   if (!orphansNeedingDecision(error)) return undefined;
   return readCascade(((error as ApiError).detail as { cascade?: unknown }).cascade);
+}
+
+/** The cascade a 409 `count_mismatch` carries when "reject children too" needs `overwrite: true`. */
+export function cascadeRefused(error: unknown): OrphanCascade | undefined {
+  if (!(error instanceof ApiError) || error.status !== 409) return undefined;
+  const detail = error.detail as { code?: unknown; cascade?: unknown } | null;
+  if (!detail || typeof detail !== "object" || detail.code !== "count_mismatch") return undefined;
+  const cascade = readCascade(detail.cascade);
+  return cascade && cascadeOverturns(cascade) > 0 ? cascade : undefined;
 }
 
 /** Accept only a well-formed cascade; anything else reads as "not reported". */
@@ -162,16 +171,19 @@ export interface OrphanSubject {
   item?: Pick<CompareItem, "entity" | "change_type">;
   /** Accept guard: labels of the rejected parents, when known. */
   rejectedParents?: readonly string[];
+  /** `choose_parent`: the reviewer asked to move a "Needs parent" class, rather than accepting a change. */
+  intent?: "choose_parent";
 }
 
-export function orphanTitle({ guard, kind, orphans, item, rejectedParents = [] }: OrphanSubject) {
+export function orphanTitle({ guard, kind, orphans, item, rejectedParents = [], intent }: OrphanSubject) {
+  if (intent === "choose_parent" && orphans.length === 1) return `Choose a parent for ${orphans[0].label}`;
   const count = orphans.length;
   if (guard === "accept") {
     const parents = nameSeries(rejectedParents);
     if (count === 1) {
       return parents
-        ? `${orphans[0].label}'s parent, ${parents}, was rejected`
-        : `${orphans[0].label}'s only parent was rejected`;
+        ? `${orphans[0].label}’s parent, ${parents}, was rejected`
+        : `${orphans[0].label}’s only parent was rejected`;
     }
     return `Parents of ${classes(count)} were rejected`;
   }
@@ -197,7 +209,11 @@ export function policyDescription(policy: OrphanPolicy, orphans: readonly Orphan
     const below = orphans.some((orphan) => orphan.descendant_count > 0) ? " and the draft's classes under them" : "";
     return `Rejects ${many ? "these classes" : "this class"}${below}, with every change the draft makes to them.`;
   }
-  if (policy === "reparent") return `Keeps ${many ? "these classes" : "this class"}. Adds the new parent link to the draft and accepts it.`;
+  if (policy === "reparent") {
+    return many
+      ? "Keeps these classes. Adds each new parent link to the draft and accepts it with its class. Their other changes stay undecided."
+      : "Keeps this class. Adds the new parent link to the draft and accepts it with the class. Its other changes stay undecided.";
+  }
   return `Flags ${many ? "these classes" : "this class"} “Needs parent” and keeps ${many ? "them" : "it"} out of the pull request until ${many ? "each has" : "it has"} a parent.`;
 }
 
@@ -226,10 +242,51 @@ export function orphanConfirmLabel(
 ) {
   const moved = orphans.length === 1 ? orphans[0].label : classes(orphans.length);
   if (guard === "accept") return `Accept and move ${moved}`;
-  if (policy === "reparent") return `Reject and move ${classes(orphans.length)}`;
-  if (count.changes === undefined) return policy === "reject_descendants" ? "Reject with children" : "Reject and decide later";
-  if (!count.exact) return "Reject with all subclasses";
+  if (count.changes === undefined) {
+    return policy === "reject_descendants" ? "Reject with children" : policy === "reparent" ? `Reject and move ${classes(orphans.length)}` : "Reject and decide later";
+  }
+  // A move also accepts the kept classes; the button counts what it rejects and names what it moves.
+  if (policy === "reparent") return `Reject ${countLabel(count.changes, "change")}, move ${classes(orphans.length)}`;
+  // An API that reports no cascade cannot count the subclasses' changes: say so instead of a wrong number.
+  if (!count.exact) return `Reject ${count.changes.toLocaleString("en-US")} or more changes`;
   return `Reject ${countLabel(count.changes, "change")}`;
+}
+
+/** The orphans by name while they fit, then by count. */
+const namedClasses = (orphans: readonly Orphan[]) => orphans.length <= 3 ? nameSeries(orphans.map(({ label }) => label)) : `these ${classes(orphans.length)}`;
+
+/**
+ * Exactly what the selected option writes, from the API's preview: the
+ * rejection every option shares, then what this option adds to it. The dialog
+ * shows these lines under the options and recomputes them on every choice.
+ */
+export function policyWrites(
+  policy: OrphanPolicy,
+  subject: Pick<OrphanSubject, "kind" | "orphans">,
+  preview: Pick<DecisionPreview, "will_change" | "closure"> | undefined,
+  cascade?: OrphanCascade,
+): string[] {
+  const { kind, orphans } = subject;
+  if (!preview) return [];
+  const many = orphans.length !== 1;
+  const names = namedClasses(orphans);
+  const dependents = preview.closure.length;
+  const on = dependents ? ` on ${nameList(preview.closure.map(({ label }) => label))}` : "";
+  const rejected = countLabel(preview.will_change, "change");
+  const shared = !dependents ? `Rejects ${rejected}.`
+    : kind === "single" && preview.will_change - dependents === 1
+      ? `Rejects ${rejected}: this one and ${dependents.toLocaleString("en-US")} that ${dependents === 1 ? "depends" : "depend"} on it${on}.`
+      : `Rejects ${rejected}, ${dependents.toLocaleString("en-US")} of them dependent ${dependents === 1 ? "change" : "changes"}${on}.`;
+  if (policy === "reject_descendants") {
+    const below = orphans.some((orphan) => orphan.descendant_count > 0) ? " and the draft’s classes under them" : "";
+    if (!cascade) return [shared, `Also rejects every change on ${names}${below}.`];
+    if (!cascade.changes) return [shared, `Every change on ${names}${below} is already in that count.`];
+    return [shared, `Also rejects ${countLabel(cascade.changes, "more change")} on ${names}${below}: ${countLabel(preview.will_change + cascade.changes, "change")} in all.`];
+  }
+  if (policy === "reparent") {
+    return [shared, `Accepts ${names} and ${many ? "their new parent links" : "its new parent link"}. ${many ? "Their" : "Its"} other changes stay undecided.`];
+  }
+  return [shared, `Decides nothing else on ${names}; any change you accepted on ${many ? "them" : "it"} goes back to undecided.`];
 }
 
 /** What the live region says once the write lands. */

@@ -31,6 +31,7 @@ import { changeSummary, countLabel, describeFilters } from "@/lib/compare/format
 import { loadMoveAdjustment } from "@/lib/compare/decisionUnits";
 import {
   cascadeOfError,
+  cascadeRefused,
   invalidOrphanParent,
   orphanAnnouncement,
   orphansNeedingDecision,
@@ -92,10 +93,12 @@ export interface OrphanPrompt {
   item?: CompareItem;
   /** Accept guard: labels of the parents that were rejected. */
   rejectedParents?: string[];
+  /** The reviewer asked to move a "Needs parent" class; the API moves it by accepting it. */
+  intent?: "choose_parent";
   /** What rejecting the children too would add, when the API reports it. */
   cascade?: OrphanCascade;
   /** Why the dialog is back after a choice: the draft moved, or the API refused the policy. */
-  again?: "refs_moved" | "policy_refused";
+  again?: "refs_moved" | "policy_refused" | "overturns";
   /** `parent`: the picker's target was refused. `retry`: the draft write failed and can be sent again. */
   problem?: { kind: "parent" | "retry"; message: string };
 }
@@ -301,6 +304,8 @@ export function useReviewSession({
   const activePair = useRef<string | null>(pairKey);
   /** What a remembered orphan policy just wrote, for the announcement. */
   const orphanWrite = useRef<{ choice: OrphanChoice; updated: number } | undefined>(undefined);
+  /** True while an orphan answer is being written. */
+  const resolving = useRef(false);
   useLayoutEffect(() => {
     activePair.current = pairKey;
     return () => { activePair.current = null; };
@@ -424,7 +429,7 @@ export function useReviewSession({
   /** Hold a write and ask what happens to the classes it would leave without a parent. */
   async function askOrphans(
     target: ComparePair, orphans: Orphan[], held: HeldWrite,
-    prompt: Pick<OrphanPrompt, "kind" | "decision" | "confirmation" | "item" | "again" | "problem" | "cascade">,
+    prompt: Pick<OrphanPrompt, "kind" | "decision" | "confirmation" | "item" | "again" | "problem" | "cascade" | "intent">,
   ): Promise<ReviewOutcome> {
     prompt = { ...prompt, cascade: prompt.cascade ?? prompt.confirmation?.preview.cascade };
     const guard: OrphanGuard = prompt.decision === "accepted" ? "accept" : "reject";
@@ -462,7 +467,8 @@ export function useReviewSession({
     });
     const hold = (orphans: Orphan[], preview: DecisionPreview | undefined, extra?: Pick<OrphanPrompt, "again" | "problem" | "cascade">) =>
       askOrphans(target, orphans, { mark, previous, onSaved: confirmed?.onSaved ?? onSaved }, {
-        kind: "single", decision: mark.decision, item, confirmation: preview && describe(preview), ...extra,
+        kind: "single", decision: mark.decision, item, confirmation: preview && describe(preview),
+        ...(prompt?.intent ? { intent: prompt.intent } : {}), ...extra,
       });
     const ask = (preview: DecisionPreview, again?: ReviewConfirmation["again"]): ReviewOutcome => {
       setConfirmation({
@@ -499,6 +505,12 @@ export function useReviewSession({
           return writeSingle(target, item, mark, previous, preview && describe(preview), onSaved, { policy: rememberedOrphanPolicy });
         }
         return hold(stranded, preview, { cascade: cascadeOfError(failure), ...(orphan ? { again: "policy_refused" as const } : {}) });
+      }
+      const overturned = orphan?.policy === "reject_descendants" && !orphan.overwrite ? cascadeRefused(failure) : undefined;
+      if (overturned) {
+        // An acceptance landed after the preview: nothing was stored. Show the count and ask again.
+        const preview = await backend.previewDecisions(target, request);
+        if (preview.orphans?.length) return hold(preview.orphans, preview, { again: "overturns", cascade: preview.cascade ?? overturned });
       }
       if (orphan && prompt) {
         const problem = orphanProblem(failure);
@@ -592,7 +604,7 @@ export function useReviewSession({
         return { status: "blocked" };
       }
       return askOrphans(previewed.pair, orphans, { mark, previous }, {
-        kind: "single", decision: "accepted", item,
+        kind: "single", decision: "accepted", item, intent: "choose_parent",
         confirmation: { kind: "single", decision: "accepted", preview: previewed.preview, item, mark, overwrite: false, undoable: false },
       });
     }, "Could not load the parent choices.");
@@ -702,6 +714,16 @@ export function useReviewSession({
           ...(orphan ? { again: "policy_refused" as const } : {}),
         });
       }
+      const overturned = orphan?.policy === "reject_descendants" && !orphan.overwrite ? cascadeRefused(failure) : undefined;
+      if (overturned) {
+        // An acceptance landed after the preview: nothing was stored. Show the count and ask again.
+        const again = await backend.previewDecisions(target, request);
+        if (again.orphans?.length) {
+          return askOrphans(target, again.orphans, { options }, {
+            kind: "bulk", decision, confirmation: { ...describe(again), moveDelta: confirmed?.moveDelta }, cascade: again.cascade ?? overturned, again: "overturns",
+          });
+        }
+      }
       const problem = orphan && prompt ? orphanProblem(failure) : undefined;
       if (problem) {
         setOrphanPrompt((open) => open && { ...open, problem });
@@ -789,13 +811,15 @@ export function useReviewSession({
   /** Send the held write with the reviewer's answer for the classes it strands. */
   async function resolveOrphans(choice: OrphanChoice): Promise<ReviewOutcome> {
     const pending = orphanPrompt;
-    if (!pending) return { status: "blocked" };
+    // One answer per question: a second submit while the first is in flight writes nothing.
+    if (!pending || resolving.current) return { status: "blocked" };
+    resolving.current = true;
     setOrphanPrompt({ ...pending, problem: undefined });
     const { held } = pending;
     const outcome = await run((current, alive) => pending.kind === "bulk"
       ? writeBulk(current, alive, pending.decision, { ...held.options, preconfirmed: true }, pending.confirmation, choice, pending)
       : writeSingle(current, pending.item!, held.mark!, held.previous!, pending.confirmation, held.onSaved, choice, pending),
-    "Could not save the decision.");
+    "Could not save the decision.").finally(() => { resolving.current = false; });
     if (outcome?.status === "saved") {
       if (choice.remember && pending.guard === "reject") setRememberedOrphanPolicy(choice.policy);
       announce(orphanAnnouncement(choice, pending.guard, pending.orphans, pending.decision, outcome.updated));
@@ -970,9 +994,9 @@ export function useReviewSession({
   // The actions close over this render's state. Views get fixed wrappers that call the latest
   // closures, so the session object changes only when something it shows changes, not on every
   // render, and the tree rows that read it do not re-render for nothing.
-  const latestActions = useRef({ decide, saveEdit, bulk, confirm, retryBulk, undo, revise, reviseSelected, createPullRequest });
+  const latestActions = useRef({ decide, saveEdit, bulk, confirm, retryBulk, undo, revise, reviseSelected, createPullRequest, resolveOrphans, chooseParent, firstNeedsParent });
   useLayoutEffect(() => {
-    latestActions.current = { decide, saveEdit, bulk, confirm, retryBulk, undo, revise, reviseSelected, createPullRequest };
+    latestActions.current = { decide, saveEdit, bulk, confirm, retryBulk, undo, revise, reviseSelected, createPullRequest, resolveOrphans, chooseParent, firstNeedsParent };
   });
   const actions = useMemo(() => ({
     decide: (...args: Parameters<typeof decide>) => latestActions.current.decide(...args),
@@ -984,6 +1008,9 @@ export function useReviewSession({
     revise: (...args: Parameters<typeof revise>) => latestActions.current.revise(...args),
     reviseSelected: (...args: Parameters<typeof reviseSelected>) => latestActions.current.reviseSelected(...args),
     createPullRequest: (...args: Parameters<typeof createPullRequest>) => latestActions.current.createPullRequest(...args),
+    resolveOrphans: (...args: Parameters<typeof resolveOrphans>) => latestActions.current.resolveOrphans(...args),
+    chooseParent: (...args: Parameters<typeof chooseParent>) => latestActions.current.chooseParent(...args),
+    firstNeedsParent: () => latestActions.current.firstNeedsParent(),
   }), []);
   const acknowledgeMove = useCallback(() => setHeadMoved(false), []);
   const clearUndo = useCallback(() => setUndoStack([]), []);
@@ -995,6 +1022,7 @@ export function useReviewSession({
   const loadError = source ? undefined : own.error ?? undefined;
   const reload = own.refetch;
   const undoLabel = currentUndo?.label;
+  const needsParentCount = trackRenewal ? needsParent.data : undefined;
   const existingPullRequest = useMemo((): ComparePullRequestRef | undefined => pullRequest
     ? { id: pullRequest.pull_request_id, number: pullRequest.pull_request_number, branch: pullRequest.branch, status: "open" }
     : existing, [pullRequest, existing]);
@@ -1036,14 +1064,11 @@ export function useReviewSession({
     setPullRequestError,
     /** The write waiting on the reviewer's answer for the classes it would leave without a parent. */
     orphanPrompt: orphanPrompt as OrphanPrompt | undefined,
-    resolveOrphans,
     cancelOrphans,
-    chooseParent,
     rememberedOrphanPolicy,
     forgetOrphanPolicy,
     /** Classes flagged "Needs parent"; `undefined` until counted. */
-    needsParentCount: trackRenewal ? needsParent.data : undefined,
-    firstNeedsParent,
+    needsParentCount,
     /** Classes the last pull request attempt left out for lacking a parent. */
     leftOutNeedsParent,
     refresh,
@@ -1051,6 +1076,7 @@ export function useReviewSession({
     pair, summary, counts, matching, needsRenewalCount, isLoading, loadError, reload, busy, blocked, announcement, announce,
     error, setError, superseded, headMoved, acknowledgeMove, actions, confirmation, cancel, bulkFailure, undoLabel,
     undoUnavailable, clearUndo, next, pullRequest, existingPullRequest, pullRequestError, refresh,
+    orphanPrompt, cancelOrphans, rememberedOrphanPolicy, forgetOrphanPolicy, needsParentCount, leftOutNeedsParent,
   ]);
 }
 

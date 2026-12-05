@@ -353,9 +353,8 @@ export interface ReviseResult {
 
 export type ApplyLeftOutReason = "undecided" | "stale" | "superseded" | "dependency_left_out" | "needs_parent";
 
-export interface StoredDecision extends Omit<CompareDecisionMark, "user_id"> {
+export interface StoredDecision extends CompareDecisionMark {
   change_id: string;
-  user_id: string;
   base_sha: string;
   head_sha: string;
   orphaned: boolean;

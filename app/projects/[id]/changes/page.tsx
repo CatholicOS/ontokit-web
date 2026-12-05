@@ -27,6 +27,7 @@ import {
   type NetChange,
   type ProjectChangesResponse,
 } from "@/lib/api/changes";
+import { ApiError } from "@/lib/api/client";
 import { isChangesValidationError, useChangedEntities, useProjectChanges } from "@/lib/hooks/useProjectChanges";
 import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
 
@@ -34,6 +35,12 @@ function matchingItems(pages: ProjectChangesResponse[], kinds: readonly NetChang
   const items = pages.flatMap((page) => page.items);
   // Net change describes the entire window, so filter the grouped rows.
   return kinds.length ? items.filter((item) => kinds.includes(item.net_change)) : items;
+}
+
+const AUTHOR_FILTER_FORBIDDEN = "Sign in as a project member to filter changes by author.";
+
+function isForbidden(error: unknown) {
+  return error instanceof ApiError && error.status === 403;
 }
 
 function countLabel(count: number) {
@@ -66,9 +73,10 @@ export default function ProjectChangesPage() {
   const authorFeed = useProjectChanges(id, session?.accessToken, windowFilters);
   // Entity-level counts for the whole window, whatever the list is filtered to.
   const digest = useChangedEntities(id, session?.accessToken, windowFilters);
-  const windowAuthors = authorFeed.data?.pages[0]?.summary.authors;
+  const windowSummary = authorFeed.data?.pages[0]?.summary;
+  const windowAuthors = windowSummary?.authors;
   const waitingForAuthors = requestedAuthors.length > 0 && !windowAuthors;
-  const knownAuthors = new Set(windowAuthors?.map(({ user_id }) => user_id));
+  const knownAuthors = new Set(windowAuthors?.flatMap(({ user_id }) => user_id ? [user_id] : []));
   const selected: SelectedChangeFilters = {
     origin: [...new Set(searchParams.getAll("origin"))].filter(isChangeOrigin),
     author: requestedAuthors.filter((author) => knownAuthors.has(author)),
@@ -93,9 +101,16 @@ export default function ProjectChangesPage() {
   const hasMoreMatches = feed.hasNextPage && (matchingCount === undefined || items.length < matchingCount);
   const hasFeedFilters = selected.origin.length > 0 || selected.entity_type.length > 0 || selected.author.length > 0;
   const hasEntityFilters = hasFeedFilters || selected.net_change.length > 0;
-  const authors = (windowAuthors ?? firstPage?.summary.authors ?? []).map((author) => ({
-    value: author.user_id, label: changeAuthorLabel(author),
-  }));
+  // Redacted readers get no author identities, so the Author filter hides itself.
+  const authors = (windowAuthors ?? firstPage?.summary.authors ?? []).flatMap(({ user_id, user_name }) => {
+    const label = changeAuthorLabel({ user_id, user_name });
+    return user_id && label ? [{ value: user_id, label }] : [];
+  });
+  // Author filtering needs project membership: the feed answers 403, or the
+  // window has events but names no authors (identities withheld).
+  const authorFilterForbidden = selected.author.length > 0 && isForbidden(feed.error);
+  const authorsWithheld = requestedAuthors.length > 0 && windowAuthors?.length === 0
+    && (windowSummary?.total_events ?? 0) > 0;
 
   const [paginationNotice, setPaginationNotice] = useState<{
     pages: ProjectChangesResponse[];
@@ -122,6 +137,10 @@ export default function ProjectChangesPage() {
       const toggled = values.includes(value) ? values.filter((entry) => entry !== value) : [...values, value];
       for (const entry of toggled) next.append(key, entry);
     });
+  }
+
+  function clearAuthorFilter() {
+    updateUrl((next) => next.delete("author"));
   }
 
   function clearFilters() {
@@ -160,9 +179,9 @@ export default function ProjectChangesPage() {
   const activeFeed = waitingForAuthors ? authorFeed : feed;
   const isLoading = activeFeed.isLoading;
   const invalidFilters = !activeFeed.isFetchNextPageError && isChangesValidationError(activeFeed.error);
-  const isError = invalidFilters || (activeFeed.isError && !pages);
+  const isError = invalidFilters || authorFilterForbidden || (activeFeed.isError && !pages);
   const loadMoreFailed = feed.isFetchNextPageError && !isChangesValidationError(feed.error);
-  const status = invalidFilters ? ""
+  const status = invalidFilters || authorFilterForbidden ? ""
     : isLoading ? "Loading changes."
     : feed.isFetchingNextPage ? "Loading more changes."
     : loadMoreFailed ? "Failed to load more changes."
@@ -221,6 +240,16 @@ export default function ProjectChangesPage() {
           onToggle={toggleFilter}
           onClear={clearFilters}
         />
+        {authorsWithheld && !authorFilterForbidden && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <p role="status" className="text-sm text-slate-600 dark:text-slate-400">
+              {AUTHOR_FILTER_FORBIDDEN}
+            </p>
+            <Button type="button" variant="outline" size="sm" onClick={clearAuthorFilter}>
+              Clear author filter
+            </Button>
+          </div>
+        )}
         {authorLimitExceeded && (
           <p role="status" className="text-sm text-slate-600 dark:text-slate-400">
             Only the first {MAX_CHANGE_FILTER_VALUES} authors in this link apply.
@@ -256,6 +285,15 @@ export default function ProjectChangesPage() {
                   </div>
                 </div>
               ))}
+            </div>
+          ) : authorFilterForbidden ? (
+            <div className="space-y-3 p-8 text-center">
+              <p role="status" className="text-sm text-slate-600 dark:text-slate-400">
+                {AUTHOR_FILTER_FORBIDDEN}
+              </p>
+              <Button ref={keepResultsFocus} type="button" size="sm" onClick={clearAuthorFilter}>
+                Clear author filter
+              </Button>
             </div>
           ) : isError ? (
             <div className="space-y-3 p-8 text-center">

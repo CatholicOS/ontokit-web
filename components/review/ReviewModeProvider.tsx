@@ -300,9 +300,7 @@ export function ReviewModeProvider({
     }
     onNavigate(iri);
     announce("Showing the first class that needs a parent.");
-    // `firstNeedsParent` reads the session's current refs; the session object itself changes every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.pair?.head_sha, state.base, state.head, onNavigate, announce]);
+  }, [firstNeedsParent, onNavigate, announce]);
 
   const syncCurrent = useCallback((item: CompareItem) => {
     const id = new URLSearchParams(latest.current).get("change");

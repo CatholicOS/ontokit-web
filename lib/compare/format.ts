@@ -110,7 +110,7 @@ export function entityTypeLabel(type: string | null | undefined): string {
   return words ? words[0].toUpperCase() + words.slice(1) : "";
 }
 
-function nameList(labels: string[]) {
+export function nameList(labels: string[]) {
   const unique = [...new Set(labels)];
   const shown = unique.slice(0, 3).join(", ");
   return unique.length > 3 ? `${shown}, and ${countLabel(unique.length - 3, "other")}` : shown;
@@ -128,7 +128,7 @@ export function confirmationCopy(confirmation: {
   again?: "refs_moved" | "count_changed" | "closure_changed";
   moveDelta?: number;
   orphan?: { policy: "reject_descendants" | "reparent" | "leave_undecided" };
-}) {
+}, { closure: withClosure = true }: { /** False where the caller states the dependent changes in its own words. */ closure?: boolean } = {}) {
   const { decision, preview } = confirmation;
   const verb = decision === "accepted" ? "Accept" : decision === "rejected" ? "Reject" : "Clear decisions on";
   // Counts are decisions: a move's parent changes count once (moveDelta is zero or negative).
@@ -142,7 +142,7 @@ export function confirmationCopy(confirmation: {
   if (confirmation.kind === "bulk") {
     lines.push(confirmation.scope ? `Covers ${countLabel(direct, "change")} matching ${confirmation.scope}.` : `Covers ${countLabel(direct, "change")}.`);
   }
-  if (preview.closure.length) {
+  if (preview.closure.length && withClosure) {
     const rejectingAddition = decision === "rejected" && confirmation.item?.change_type === "entity_added";
     const linked = countLabel(preview.closure.length, rejectingAddition ? "dependent change" : "linked change");
     const also = decision === "accepted" ? "Also accepts" : decision === "rejected" ? "Also rejects" : "Also clears";
