@@ -1,3 +1,4 @@
+import { OUTSIDE_FILTERS, filterWords } from "./filterWords";
 import type { GraphData, OntologyGraphEdge, OntologyGraphNode } from "./types";
 
 /** Where a node stands relative to the focus class. */
@@ -195,9 +196,11 @@ export function describeGraphView(view: GraphView): string {
   const focus = labels.get(view.focusId);
   if (!focus) return "";
   const relationships = view.edges.map(edge =>
-    `${labels.get(edge.source)} ${edgeName(edge)} ${labels.get(edge.target)}${edge.change ? ` (${edge.change} in this draft)` : ""}`);
-  const changes = view.nodes.filter(n => n.review).map(n =>
-    `${n.label}: ${n.review!.change} in this draft, ${n.review!.undecided} of ${n.review!.total} changes undecided`);
+    `${labels.get(edge.source)} ${edgeName(edge)} ${labels.get(edge.target)}${edge.change ? ` (${edge.change} in this draft${edge.outsideFilters ? `, ${OUTSIDE_FILTERS}` : ""})` : ""}`);
+  const changes = view.nodes.filter(n => n.review).map(n => {
+    const filtered = filterWords(n.review);
+    return `${n.label}: ${n.review!.change} in this draft, ${n.review!.undecided} of ${n.review!.total} changes undecided${filtered ? `, ${filtered}` : ""}`;
+  });
   return `Graph of ${focus}. ${relationships.length} relationships: ${relationships.join("; ")}.`
     + (changes.length ? ` ${changes.length} changed classes: ${changes.join("; ")}.` : "");
 }

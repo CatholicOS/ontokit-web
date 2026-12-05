@@ -383,3 +383,96 @@ test("reviews in the graph: ghosts, added and removed links, and the detail pane
   await expect(canvas.locator('[data-edge-change="removed"]')).toHaveText(["− subclass of"]);
   await shot("ghost-selected");
 });
+
+test.describe("owner decisions of 2026-12-04", () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  test("graph with filters on: every change stays drawn, and the ones outside the filters dim", async ({ page, baseURL }, testInfo) => {
+    await stubEditor(page, baseURL);
+    const scheme = process.env.REVIEW_COLOR_SCHEME === "dark" ? "dark" : "light";
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+    await page.goto(reviewUrl({ view: "graph", language: "es", classIri: `${ns}Lease` }));
+    await page.addStyleTag({ content: "nextjs-portal { display: none; }" });
+    const bar = page.getByRole("region", { name: "Review" });
+    await expect(bar.getByTestId("review-progress")).toContainText("0 of 46 decided");
+    const canvas = page.getByTestId("graph-pane");
+    const node = (name: RegExp) => canvas.getByRole("button", { name });
+    await expect(canvas.getByRole("group", { name: "Graph of Lease" })).toBeVisible();
+
+    // A class with some matching changes keeps its mark and counts only what the filters match.
+    const lease = node(/^Lease, changed in this draft, 5 of 5 changes undecided, 1 of 5 changes match the filters, 1 to decide$/);
+    await expect(lease).toBeVisible();
+    await expect(lease).toContainText("1 to decide");
+    await expect(lease).toHaveAttribute("title", "Lease: 1 of 5 changes match the filters, 1 to decide");
+    // A class with none dims as a whole and says so in words, not by tone alone.
+    const added = node(/^Rent escalation clause, added in this draft, 5 of 5 changes undecided, filtered out: all 5 of its changes sit outside filters$/);
+    await expect(added).toBeVisible();
+    await expect(added).toHaveAttribute("data-filtered", "out");
+    await expect(added).toContainText("outside filters");
+    // Its links stay on the canvas, dimmed, with their plus signs.
+    await expect(canvas.locator('[data-edge-change="added"]')).toHaveText(["+ see also", "+ subclass of"]);
+    await expect(canvas.locator('[data-edge-filtered="out"]')).toHaveText(["+ see also", "+ subclass of"]);
+    await expect(canvas.getByRole("group", { name: "Key" })).toContainText("Dimmed: outside filters");
+    await expect(canvas.getByRole("group", { name: "Graph of Lease" }))
+      .toHaveAccessibleDescription(/Rent escalation clause subclass of Lease \(added in this draft, outside filters\)/);
+
+    const dir = process.env.FILTERS_EXIT_SHOT_DIR;
+    if (dir) {
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await page.screenshot({ path: join(dir, `graph-filters-${testInfo.project.name}-${scheme}.png`), animations: "disabled", style: "nextjs-portal { display: none; }" });
+    }
+
+    // Filters off: the same canvas at full strength, with no note.
+    await page.goto(reviewUrl({ view: "graph", classIri: `${ns}Lease` }));
+    await expect(node(/^Rent escalation clause, added in this draft, 5 of 5 changes undecided$/)).toBeVisible();
+    await expect(canvas.locator('[data-edge-filtered="out"]')).toHaveCount(0);
+    await expect(canvas.getByRole("group", { name: "Key" })).not.toContainText("Dimmed");
+  });
+
+  test("Exit from a copied link lands on the default branch, with the selector locked until then", async ({ page, baseURL }, testInfo) => {
+    await stubEditor(page, baseURL);
+    // A signed-in owner: the branch list honours the link's branch, and editing is theirs outside review.
+    await page.route("**/api/auth/session", (route) => route.fulfill({ json: {
+      user: { id: "fixture-owner", name: "Fixture Owner", email: "owner@example.test" },
+      accessToken: "fixture-token", expires: "2099-01-01T00:00:00.000Z",
+    } }));
+    await page.route(`**${prefix}`, (route) => route.request().method() === "GET"
+      ? route.fulfill({ json: { ...(reads[prefix] as object), user_role: "owner" } })
+      : route.fallback());
+    const preferenceWrites: string[] = [];
+    await page.route(`**${prefix}/branch-preference**`, (route) => {
+      preferenceWrites.push(new URL(route.request().url()).searchParams.get("branch") ?? "");
+      return route.fulfill({ status: 204, body: "" });
+    });
+
+    // The link a reviewer copies from the address bar already names the draft as its branch.
+    await page.goto(`/projects/compare-demo/editor?${new URLSearchParams({ branch: HEAD, review: "1", base: "main", head: HEAD })}`);
+    await page.addStyleTag({ content: "nextjs-portal { display: none; }" });
+    const bar = page.getByRole("region", { name: "Review" });
+    await expect(bar.getByTestId("review-progress")).toContainText("0 of 46 decided");
+    const phone = testInfo.project.name === "phone";
+    const selector = page.getByRole("button", { name: new RegExp(`^${HEAD.replace(/[/.]/g, "\\$&")}`) });
+    if (!phone) {
+      // In review the selector shows the draft and will not switch; it says why.
+      await expect(selector).toHaveAttribute("aria-disabled", "true");
+      await expect(selector).toHaveAttribute("title", "Exit review to switch branches");
+      await selector.click({ force: true });
+      await expect(page.getByPlaceholder(/branch name/i)).toHaveCount(0);
+    }
+
+    await bar.getByRole("button", { name: "Exit review" }).click();
+    await expect(bar).toBeHidden();
+    await expect(page).toHaveURL((url) => !url.searchParams.has("review") && !url.searchParams.has("head") && url.searchParams.get("branch") === "main");
+    if (!phone) {
+      const main = page.getByRole("button", { name: /^main/ });
+      await expect(main).toBeVisible();
+      await expect(main).not.toHaveAttribute("aria-disabled", "true");
+    }
+    // The draft never became the member's saved branch, in this tab or on the server.
+    expect(await page.evaluate(() => window.sessionStorage.getItem("ontokit:branch:compare-demo"))).not.toBe(HEAD);
+    expect(await page.evaluate(() => window.sessionStorage.getItem("ontokit:review:prior-branch:compare-demo"))).toBeNull();
+    expect(preferenceWrites).not.toContain(HEAD);
+    const dir = process.env.FILTERS_EXIT_SHOT_DIR;
+    if (dir) await page.screenshot({ path: join(dir, `exit-default-branch-${testInfo.project.name}.png`), animations: "disabled", style: "nextjs-portal { display: none; }" });
+  });
+});

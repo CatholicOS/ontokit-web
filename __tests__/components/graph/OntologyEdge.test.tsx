@@ -110,4 +110,31 @@ describe("OntologyEdge", () => {
     fireEvent.mouseLeave(hit);
     expect(screen.getByTestId("base-edge-edge-1").style.strokeWidth).toBe("1.75");
   });
+
+  it("dims a changed link the review filters exclude and keeps its weight, pattern, and sign", () => {
+    draw({ edgeType: "subClassOf", change: "removed", outsideFilters: true, geometry: { ...geometry, label: { ...geometry.label, text: "\u2212 subclass of" } } });
+    const line = screen.getByTestId("base-edge-edge-1");
+    expect(line.getAttribute("class")).toContain("stroke-slate-500");
+    expect(line.getAttribute("class")).not.toContain("rose");
+    expect(line.style.strokeDasharray).toBe("1 7");
+    expect(line.style.strokeWidth).toBe("2.5");
+    const label = screen.getByText("\u2212 subclass of");
+    expect(label.getAttribute("data-edge-filtered")).toBe("out");
+    expect(label.getAttribute("data-edge-change")).toBe("removed");
+    expect(label.getAttribute("class")).toContain("line-through");
+    expect(label.getAttribute("class")).toContain("border-dashed");
+    expect(label.getAttribute("class")).not.toContain("rose");
+    expect(screen.getByTestId("edge-arrow-edge-1").getAttribute("class")).toContain("fill-slate-500");
+  });
+
+  it("draws a changed link in full when the filters match it, and never dims an unchanged link", () => {
+    draw({ edgeType: "subClassOf", change: "added", geometry });
+    expect(screen.getByTestId("base-edge-edge-1").getAttribute("class")).toContain("emerald");
+    expect(screen.getByText("subclass of").getAttribute("data-edge-filtered")).toBeNull();
+  });
+
+  it("ignores the filter flag on a link the draft does not change", () => {
+    draw({ edgeType: "seeAlso", outsideFilters: true, geometry });
+    expect(screen.getByTestId("base-edge-edge-1").getAttribute("class")).toContain("violet");
+  });
 });
