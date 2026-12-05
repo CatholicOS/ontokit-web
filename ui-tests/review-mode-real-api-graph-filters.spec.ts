@@ -72,15 +72,6 @@ const bar = (page: Page) => page.getByRole("region", { name: "Review" });
 const tree = (page: Page) => page.getByRole("tree", { name: "Changed classes" });
 const row = (page: Page, name: RegExp) => tree(page).getByRole("treeitem", { name });
 
-async function openEveryBranch(page: Page) {
-  const closed = tree(page).locator('[role="treeitem"][aria-expanded="false"]');
-  await expect(tree(page).getByRole("treeitem").first()).toBeVisible();
-  await expect.poll(async () => {
-    if (await closed.count()) await closed.first().getByTestId("toggle-chevron").click();
-    return (await closed.count()) + (await tree(page).locator(".animate-pulse").count());
-  }, { timeout: 45_000 }).toBe(0);
-}
-
 
 test("the graph with filters on reads the API with the entity filter and the review filters together, and dims what they exclude", async ({ page }) => {
   await signIn(page, "smoke-viewer");
@@ -94,7 +85,12 @@ test("the graph with filters on reads the API with the entity filter and the rev
   await expect(page.getByTestId("review-shown")).toHaveText("6 of 46 changes shown");
   const canvas = page.getByTestId("graph-pane");
   const node = (name: RegExp) => canvas.getByRole("button", { name });
-  await openEveryBranch(page);
+  // Each level loads after its parent opens, so keep opening until the deepest matching class shows.
+  const closed = tree(page).locator('[role="treeitem"][aria-expanded="false"]');
+  await expect.poll(async () => {
+    if (await closed.count()) await closed.first().getByTestId("toggle-chevron").click();
+    return (await row(page, /^Complaint,/).count()) && !(await closed.count());
+  }, { timeout: 60_000 }).toBeTruthy();
   // The Tree under the same filters: Contract and Lease each hold one Spanish AI label.
   // Contract's row speaks for its branch: its own label and Lease's.
   await expect(row(page, /^Contract, changed, AI proposal, 2 changes undecided in this branch$/)).toBeVisible();

@@ -30,12 +30,18 @@ The properties draft holds 54 changes and 52 decisions (two sub-property moves c
 - **A branch a property moved out of said "a class moved out".** It says "a property" in the property tree.
 - **A typed literal printed its full datatype IRI.** It prints `xsd:date`; `xsd:` joined the short-name prefixes, so ranges read `xsd:dateTime`.
 
+## Graph with filters on
+
+`ui-tests/review-mode-real-api-graph-filters.spec.ts` reads the class project with Spanish and AI filters in Graph view. The real API takes `entity` beside `language` and `origin` with no error; classes whose changes all fall outside the filters stay drawn, dimmed, and say "outside filters"; the canvas counts match the Tree's. It writes no decision and runs before the class spec. The web needed no change.
+
 ## Open
 
 Each has a `test.fixme` in the properties spec.
 
 - **A single move confirms as two changes.** The tree and the bar count a move as one decision; accepting it from the detail pane asks "Accept 2 changes?" because the API pairs the two parent statements. Classes behave the same. The fix belongs in `confirmationCopy` and the single-decision path of `useReviewSession`.
 - **Accepting a removed entity leaves its other statements undecided.** Rejecting an added entity takes its label, domain, and range with it; accepting a removed one covers the declaration alone. A pull request made at that point keeps the label and range of a property (or the label and type of an individual) whose declaration is gone. Classes behave the same. The closure lives in the API.
+
+- **The class spec stops at "rejecting an added class".** The API now answers that write with 409 `orphans_need_decision`, and the web has no handler until the orphan dialog (pull request 98) lands. The five class tests after it do not run. Nothing in this change touches that path.
 
 ## Not covered
 
