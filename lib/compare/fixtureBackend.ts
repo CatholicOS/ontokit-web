@@ -448,7 +448,8 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
           throw badRequest("The cursor is not valid.");
         }
         if (!Number.isInteger(cursor?.offset) || cursor.offset < 0) throw badRequest("The cursor is not valid.");
-        if (cursor.filter !== filterId) throw badRequest("The cursor belongs to different filters.");
+        // The contract answers a cursor reused under other filters with 409, as for moved refs.
+        if (cursor.filter !== filterId) throw apiError(409, "The cursor belongs to different filters; restart from the first page.");
         if (cursor.base !== baseSha || cursor.head !== headSha()) {
           throw apiError(409, "The compared refs moved since the first page; restart from the first page.");
         }
@@ -486,6 +487,7 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
           by_decision,
           entities_changed: entities.size,
           total_changes: viewed.length,
+          needs_renewal: viewed.filter(matcher(normalizeCompareFilters({ decision: [NEEDS_RENEWAL] }))).length,
           pull_request,
         },
         total: matching.length,

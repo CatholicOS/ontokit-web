@@ -56,7 +56,7 @@ describe("fixture backend", () => {
     const again = await backend.compare({ ...refs, limit: 10 });
     expect(first.items.map((item) => item.change_id)).toEqual(again.items.map((item) => item.change_id));
     expect(first.next_cursor).toBeTruthy();
-    await expect(backend.compare({ ...refs, cursor: first.next_cursor!, language: ["es"] })).rejects.toMatchObject({ status: 422 });
+    await expect(backend.compare({ ...refs, cursor: first.next_cursor!, language: ["es"] })).rejects.toMatchObject({ status: 409 });
     const second = await backend.compare({ ...refs, limit: 10, cursor: first.next_cursor! });
     expect(second.items[0].change_id).not.toBe(first.items[0].change_id);
     expect(first.total).toBe(first.summary.total_changes);
@@ -266,7 +266,7 @@ describe("fixture backend review contracts", () => {
     const two = await backend.compare({ ...refs, entity: [`${NS}Tenant`, `${NS}Landlord`] });
     expect(new Set(two.items.map((item) => item.entity.label))).toEqual(new Set(["Tenant", "Landlord"]));
     const first = await backend.compare({ ...refs, subtree: `${NS}Agreement`, limit: 2 });
-    await expect(backend.compare({ ...refs, subtree: `${NS}Party`, cursor: first.next_cursor! })).rejects.toMatchObject({ status: 422 });
+    await expect(backend.compare({ ...refs, subtree: `${NS}Party`, cursor: first.next_cursor! })).rejects.toMatchObject({ status: 409 });
   });
 
   it("drops a branch's undecided count to zero once every change is decided", async () => {

@@ -161,17 +161,28 @@ export function ReviewModeProvider({
 
   // Quick successive changes build on each other, not on a URL the router has yet to commit.
   const latest = useRef(query);
-  useEffect(() => { latest.current = query; }, [query]);
+  const committed = useRef(query);
+  useEffect(() => { latest.current = query; committed.current = query; }, [query]);
+  // The change this provider wrote and the URL it wrote over: until the router commits the write
+  // (the query moves off `from`), that change counts as current.
+  const [written, setWritten] = useState<{ change: string | null; from: string }>();
   const replaceUrl = useCallback((next: URLSearchParams) => {
     const text = next.toString();
     latest.current = text;
+    const change = next.get("change");
+    const from = committed.current;
+    setWritten((previous) => (previous && previous.change === change && previous.from === from ? previous : { change, from }));
     router.replace(text ? `${pathname}?${text}` : pathname, { scroll: false });
   }, [router, pathname]);
   const patchUrl = useCallback((patch: ReviewUrlPatch) => {
     replaceUrl(writeReviewParams(new URLSearchParams(latest.current), patch));
   }, [replaceUrl]);
 
-  const [current, setCurrent] = useState<CompareItem>();
+  // The URL's `change` names the current change; the state holds only that change's data. A
+  // hand-edited URL therefore drops the held change at once, with no row to sync it first.
+  const [shown, setCurrent] = useState<CompareItem>();
+  const pendingChange = written && written.from === query ? written.change : undefined;
+  const current = shown && (shown.change_id === state.change || shown.change_id === pendingChange) ? shown : undefined;
   const [focusRequest, setFocusRequest] = useState(0);
   const focusServed = useRef(0);
   const [pendingEdit, setPendingEdit] = useState<PendingReviewEdit>();
