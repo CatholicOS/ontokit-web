@@ -273,6 +273,15 @@ export function BranchProvider({
   );
 }
 
+/**
+ * The project's default branch once the branch list has loaded. `undefined` while it
+ * loads, when it failed to load, and outside a provider, so a caller never acts on a guess.
+ */
+export function useDefaultBranch(): string | undefined {
+  const context = useContext(BranchContext);
+  return context && !context.isLoading && !context.error ? context.defaultBranch : undefined;
+}
+
 export function useBranch(): BranchContextValue {
   const context = useContext(BranchContext);
   if (!context) {

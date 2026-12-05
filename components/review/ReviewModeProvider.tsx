@@ -9,6 +9,7 @@ import type { CompareBackend, CompareDecision, CompareItem, CompareTreeKind } fr
 import { isCompareDemoProject } from "@/lib/compare/fixtureBackend";
 import { changeSummary, countLabel, describeFilters } from "@/lib/compare/format";
 import { useCompareBackend } from "@/lib/hooks/useCompare";
+import { useDefaultBranch } from "@/lib/context/BranchContext";
 import { useReviewSession, type ReviewSession } from "@/lib/hooks/useReviewSession";
 import {
   REVIEW_FILTER_KEYS,
@@ -116,6 +117,21 @@ const EDITOR_ROLES = new Set(["owner", "admin", "editor"]);
 function navigationType(type: string | null) {
   if (type === "individual") return "individual";
   return type?.includes("property") ? "property" : undefined;
+}
+
+/**
+ * The branch Exit moves the editor to, or `undefined` to stay put: the branch the
+ * reviewer was on before review when one is known, else the default branch when the
+ * editor sits on the draft under review.
+ */
+export function exitBranch({ prior, activeBranch, head, defaultBranch }: {
+  prior: string | undefined;
+  activeBranch: string | undefined;
+  head: string | undefined;
+  defaultBranch: string | undefined;
+}): string | undefined {
+  if (prior) return prior;
+  return head && activeBranch === head && defaultBranch && defaultBranch !== head ? defaultBranch : undefined;
 }
 
 export interface ReviewModeProviderProps {
@@ -232,19 +248,23 @@ export function ReviewModeProvider({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, pairKey, state.change, patchUrl]);
 
+  // Exit goes back to the branch the reviewer came from. A copied review link opens straight on
+  // the draft, so there is no such branch; Exit then lands on the project's default branch
+  // instead of leaving the editor, with editing on, pointed at the draft.
+  const defaultBranch = useDefaultBranch();
   const leave = useCallback(() => {
     leaving.current = true;
     const next = clearReviewParams(new URLSearchParams(latest.current));
-    const prior = takePriorBranch(projectId);
-    if (prior) {
-      next.set("branch", prior);
-      onSwitchBranch(prior);
+    const target = exitBranch({ prior: takePriorBranch(projectId), activeBranch, head, defaultBranch });
+    if (target) {
+      next.set("branch", target);
+      onSwitchBranch(target);
     }
     setCurrent(undefined);
     setPendingEdit(undefined);
     replaceUrl(next);
     announce("Left review.");
-  }, [projectId, onSwitchBranch, replaceUrl, announce]);
+  }, [projectId, activeBranch, head, defaultBranch, onSwitchBranch, replaceUrl, announce]);
 
   const scope = describeFilters(state.filters);
   const hasFilters = REVIEW_FILTER_KEYS.some((key) => state.filters[key].length > 0);

@@ -15,7 +15,7 @@ import {
   type Position,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { ArrowDown, ArrowRight, LocateFixed, RotateCcw } from "lucide-react";
+import { ArrowDown, ArrowRight, ListFilter, LocateFixed, RotateCcw } from "lucide-react";
 import { useReviewMode, type ReviewModeValue } from "@/components/review/ReviewModeProvider";
 import { useGraphChanges } from "@/lib/hooks/useGraphChanges";
 import { selectReviewGhost } from "@/lib/hooks/useReviewTree";
@@ -80,11 +80,13 @@ const HANDLE_TOP = "top" as Position;
 const NO_STATUSES = new Map<string, GraphNodeReview>();
 
 /** Always-visible key: only the relationships and node kinds on the canvas right now. */
-function GraphKey({ edgeTypes: present, nodeChanges = [], edgeChanges = [], hasRoot, hasUnexplored, hasExternal }: {
+function GraphKey({ edgeTypes: present, nodeChanges = [], edgeChanges = [], filterNote, hasRoot, hasUnexplored, hasExternal }: {
   edgeTypes: GraphEdgeType[];
   /** Review mode: the kinds of change on the canvas right now. */
   nodeChanges?: GraphChange[];
   edgeChanges?: Array<"added" | "removed">;
+  /** Review mode with filters on: how the canvas shows the changes they exclude. */
+  filterNote?: GraphFilterNote;
   hasRoot: boolean;
   hasUnexplored: boolean;
   hasExternal: boolean;
@@ -125,6 +127,19 @@ function GraphKey({ edgeTypes: present, nodeChanges = [], edgeChanges = [], hasR
       {hasRoot && <KeySwatch className="border border-slate-300 border-t-[3px] border-t-amber-500 bg-white dark:border-slate-600 dark:border-t-amber-400 dark:bg-slate-800" label="Root" />}
       {hasUnexplored && <KeySwatch className="border border-dashed border-slate-400 bg-white dark:border-slate-500 dark:bg-slate-800" label="Not loaded" />}
       {hasExternal && <KeySwatch className="border border-slate-300 bg-slate-100 dark:border-slate-600 dark:bg-slate-900" label="External link" />}
+      {filterNote === "dimmed" && (
+        <span data-testid="graph-filter-note" className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+          <ListFilter aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          <span aria-hidden="true" className="h-3 w-5 shrink-0 rounded-xs border-2 border-slate-500 bg-slate-100 dark:bg-slate-800/60" />
+          Dimmed: outside filters
+        </span>
+      )}
+      {filterNote === "unavailable" && (
+        <span data-testid="graph-filter-note" className="flex items-center gap-1.5 font-medium text-amber-900 dark:text-amber-200">
+          <ListFilter aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          Filters could not load for this graph, so nothing is dimmed
+        </span>
+      )}
       <span className="ml-auto hidden text-slate-500 lg:inline dark:text-slate-400">
         {nodeChanges.length || edgeChanges.length ? "Click a class to see its changes" : "Click a class to refocus"}
       </span>
@@ -195,8 +210,12 @@ interface GraphSource {
   resolvedCount: number;
 }
 
+/** With review filters on: the canvas dims what they exclude, or could not learn what they match. */
+type GraphFilterNote = "dimmed" | "unavailable";
+
 /** What review mode adds to the panel; absent outside review. */
 interface GraphReviewing {
+  filterNote?: GraphFilterNote;
   /** Changes on classes the graph read did not carry (siblings come from the tree). */
   statuses: Map<string, GraphNodeReview>;
   changesFailed: boolean;
@@ -233,22 +252,33 @@ function ReviewOntologyGraph({ review, ...props }: OntologyGraphProps & { review
     : []), [bothSettled, main.graphData, baseSide.graphData]);
   const changes = useGraphChanges(review, iris);
   const changeItems = changes.data;
-  const graphData = useMemo(() => {
-    if (!focusIri || !bothSettled || (!changeItems && !changes.isError)) return null;
-    return applyReviewOverlay({ head: main.graphData, base: baseSide.graphData, items: changeItems ?? [], focusId: focusIri });
-  }, [focusIri, bothSettled, main.graphData, baseSide.graphData, changeItems, changes.isError]);
-
   // Siblings come from the tree, not the graph read, so their changes load in a second batch.
   const [siblingIris, setSiblingIris] = useState<string[]>([]);
   const siblingChanges = useGraphChanges(review, siblingIris).data;
-  const statuses = useMemo(() => reviewStatuses(siblingChanges ?? []), [siblingChanges]);
+
+  // The graph draws every change and dims the ones the filters exclude. Which ones match is the
+  // API's answer for the classes on the canvas, so the graph agrees with the Tree and the List.
+  const { hasFilters } = review;
+  const filterIris = useMemo(() => (hasFilters ? [...iris, ...siblingIris] : []), [hasFilters, iris, siblingIris]);
+  const matched = useGraphChanges(review, filterIris, review.state.filters);
+  const matchedItems = hasFilters && !matched.isPlaceholderData ? matched.data : undefined;
+  const matching = useMemo(() => (matchedItems ? new Set(matchedItems.map(({ change_id }) => change_id)) : null), [matchedItems]);
+  const filterNote: GraphFilterNote | undefined = !hasFilters ? undefined : matched.isError ? "unavailable" : matching ? "dimmed" : undefined;
+
+  const graphData = useMemo(() => {
+    if (!focusIri || !bothSettled || (!changeItems && !changes.isError)) return null;
+    return applyReviewOverlay({ head: main.graphData, base: baseSide.graphData, items: changeItems ?? [], focusId: focusIri, matching });
+  }, [focusIri, bothSettled, main.graphData, baseSide.graphData, changeItems, changes.isError, matching]);
+
+  const statuses = useMemo(() => reviewStatuses(siblingChanges ?? [], matching), [siblingChanges, matching]);
   const refetchChanges = changes.refetch;
   const reviewing = useMemo<GraphReviewing>(() => ({
+    filterNote,
     statuses,
     changesFailed: changes.isError,
     retryChanges: () => void refetchChanges(),
     onSiblings: setSiblingIris,
-  }), [statuses, changes.isError, refetchChanges]);
+  }), [filterNote, statuses, changes.isError, refetchChanges]);
 
   return (
     <GraphPanel
@@ -395,7 +425,7 @@ function GraphPanel({
       source: e.source,
       target: e.target,
       type: "ontology",
-      data: { edgeType: e.edgeType, label: e.label, change: e.change, geometry: layout.edges.get(e.id) } as OntologyEdgeData,
+      data: { edgeType: e.edgeType, label: e.label, change: e.change, outsideFilters: e.outsideFilters, geometry: layout.edges.get(e.id) } as OntologyEdgeData,
     }));
     return { nodes: flowNodes, edges: flowEdges };
   }, [graphView, layout, navigate, expandNode, siblingStatuses]);
@@ -575,6 +605,7 @@ function GraphPanel({
         edgeTypes={presentEdgeTypes}
         nodeChanges={presentNodeChanges}
         edgeChanges={presentEdgeChanges}
+        filterNote={reviewing?.filterNote}
         hasRoot={graphView.nodes.some(n => n.nodeType === "root")}
         hasUnexplored={graphView.nodes.some(n => n.nodeType === "unexplored")}
         hasExternal={graphView.nodes.some(n => n.nodeType === "external")}
