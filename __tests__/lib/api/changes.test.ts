@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, expectTypeOf, it } from "vitest";
 import { mockFetch, mockOk, resetFetch } from "@/__tests__/helpers/mockFetch";
-import { changesApi, type OriginChangeEvent } from "@/lib/api/changes";
+import { changesApi, type EntityChange, type OriginChangeEvent } from "@/lib/api/changes";
 
 describe("changesApi", () => {
   beforeEach(resetFetch);
@@ -33,8 +33,10 @@ describe("changesApi", () => {
     expect(new Headers(init.headers).has("Authorization")).toBe(false);
   });
 
-  it("types nullable event metadata and the required actor ID as returned by the feed", () => {
-    expectTypeOf<OriginChangeEvent["user_id"]>().toEqualTypeOf<string>();
+  it("types nullable event metadata and the actor ID that redacted readers receive as null", () => {
+    expectTypeOf<OriginChangeEvent["user_id"]>().toEqualTypeOf<string | null>();
+    expectTypeOf<OriginChangeEvent["user_name"]>().toEqualTypeOf<string | null>();
+    expectTypeOf<EntityChange["authors"][number]["user_id"]>().toEqualTypeOf<string | null>();
     expectTypeOf<OriginChangeEvent["commit_hash"]>().toEqualTypeOf<string | null>();
     expectTypeOf<OriginChangeEvent["old_values"]>().toEqualTypeOf<Record<string, unknown> | null>();
     expectTypeOf<OriginChangeEvent["new_values"]>().toEqualTypeOf<Record<string, unknown> | null>();

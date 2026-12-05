@@ -9,9 +9,10 @@ import {
   MessageSquare,
   Check,
   Clock,
-  User,
 } from "lucide-react";
 import Link from "next/link";
+import { Byline } from "@/components/people/Byline";
+import { personName } from "@/lib/people";
 
 interface PRListItemProps {
   pr: PullRequest;
@@ -111,10 +112,7 @@ export function PRListItem({ pr, projectId, className }: PRListItemProps) {
           {/* Meta info */}
           <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-slate-500">
             {/* Author */}
-            <span className="flex items-center gap-1">
-              <User className="h-3 w-3" />
-              {pr.author?.name || pr.author_id}
-            </span>
+            <Byline name={personName(pr.author, pr.author_id)} />
 
             {/* Opened date */}
             <span className="flex items-center gap-1">
@@ -160,7 +158,7 @@ export function PRListItem({ pr, projectId, className }: PRListItemProps) {
             <span className="text-sm font-medium text-slate-600 dark:text-slate-400">
               {pr.commits_ahead}
             </span>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-500 dark:text-slate-400">
               commit{pr.commits_ahead > 1 ? "s" : ""}
             </p>
           </div>

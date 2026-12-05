@@ -68,7 +68,7 @@ export default function ProjectChangesPage() {
   const digest = useChangedEntities(id, session?.accessToken, windowFilters);
   const windowAuthors = authorFeed.data?.pages[0]?.summary.authors;
   const waitingForAuthors = requestedAuthors.length > 0 && !windowAuthors;
-  const knownAuthors = new Set(windowAuthors?.map(({ user_id }) => user_id));
+  const knownAuthors = new Set(windowAuthors?.flatMap(({ user_id }) => (user_id ? [user_id] : [])));
   const selected: SelectedChangeFilters = {
     origin: [...new Set(searchParams.getAll("origin"))].filter(isChangeOrigin),
     author: requestedAuthors.filter((author) => knownAuthors.has(author)),
@@ -93,9 +93,10 @@ export default function ProjectChangesPage() {
   const hasMoreMatches = feed.hasNextPage && (matchingCount === undefined || items.length < matchingCount);
   const hasFeedFilters = selected.origin.length > 0 || selected.entity_type.length > 0 || selected.author.length > 0;
   const hasEntityFilters = hasFeedFilters || selected.net_change.length > 0;
-  const authors = (windowAuthors ?? firstPage?.summary.authors ?? []).map((author) => ({
-    value: author.user_id, label: changeAuthorLabel(author),
-  }));
+  // Readers who cannot see people get no author facet at all.
+  const authors = (windowAuthors ?? firstPage?.summary.authors ?? []).flatMap((author) =>
+    author.user_id ? [{ value: author.user_id, label: changeAuthorLabel(author) }] : []);
+  const authorFilterDropped = requestedAuthors.length > 0 && !!windowAuthors && selected.author.length < requestedAuthors.length && authors.length === 0;
 
   const [paginationNotice, setPaginationNotice] = useState<{
     pages: ProjectChangesResponse[];
@@ -221,6 +222,11 @@ export default function ProjectChangesPage() {
           onToggle={toggleFilter}
           onClear={clearFilters}
         />
+        {authorFilterDropped && (
+          <p role="status" className="text-sm text-slate-600 dark:text-slate-400">
+            The author filter in this link does not apply. Only project members can filter by author.
+          </p>
+        )}
         {authorLimitExceeded && (
           <p role="status" className="text-sm text-slate-600 dark:text-slate-400">
             Only the first {MAX_CHANGE_FILTER_VALUES} authors in this link apply.
