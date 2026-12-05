@@ -613,6 +613,17 @@ describe("EntityTreeNodeRow in review", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
+  it("marks a class that needs a parent with a glyph, and keeps the class's own label in the row", () => {
+    show(makeNode({ label: "Commercial sublease", review: info({ status: "added", needsParent: 1, selfNeedsParent: true }) }));
+    const mark = screen.getByTestId("review-row-needs-parent");
+    // Words live in the name and tooltip; written out, they pushed the label out of a narrow tree.
+    expect(mark.getAttribute("aria-label")).toBe("Needs parent");
+    expect(mark.getAttribute("title")).toBe("Needs parent");
+    expect(mark.textContent).toBe("");
+    expect(screen.getByText("Commercial sublease")).toBeTruthy();
+    expect(screen.getByRole("treeitem").getAttribute("aria-label")).toContain("needs parent");
+  });
+
   it("shows a decided row as decided, with no count", () => {
     show(makeNode({ label: "Party", hasChildren: true, review: info({ status: "unchanged", matching: 8, undecided: 0, selfMatching: 0, selfUndecided: 0 }) }));
     expect(screen.getByRole("treeitem").getAttribute("aria-label")).toBe("Party, all 8 changes decided in this branch");

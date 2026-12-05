@@ -66,6 +66,10 @@ export interface ReviewModeValue {
   setWalker: (walker: ReviewWalker | undefined) => void;
   hasPendingEdit: boolean;
   ontologyPath?: string;
+  /** For reads the review makes outside the compare backend, such as the class search. */
+  accessToken?: string;
+  /** Select the first class flagged "Needs parent". */
+  goToNeedsParent: () => Promise<void>;
   /** Open the proposal that replaced the change the last decision was refused on. */
   openNewer: () => Promise<void>;
   replaceChange: (previousId: string, item: CompareItem) => void;
@@ -316,6 +320,17 @@ export function ReviewModeProvider({
     }
   }, [session, state.base, state.head, current, backend, patchUrl, onNavigate, announce]);
 
+  const { firstNeedsParent } = session;
+  const goToNeedsParent = useCallback(async () => {
+    const iri = await firstNeedsParent();
+    if (!iri) {
+      announce("No class needs a parent now.");
+      return;
+    }
+    onNavigate(iri);
+    announce("Showing the first class that needs a parent.");
+  }, [firstNeedsParent, onNavigate, announce]);
+
   const syncCurrent = useCallback((item: CompareItem) => {
     const id = new URLSearchParams(latest.current).get("change");
     if (id === item.change_id) setCurrent(item);
@@ -334,6 +349,8 @@ export function ReviewModeProvider({
       setTreeKind,
       setWalker,
       ontologyPath,
+      accessToken,
+      goToNeedsParent,
       hasPendingEdit: !!pendingEdit,
       syncCurrent,
       openNewer,
@@ -385,7 +402,7 @@ export function ReviewModeProvider({
     };
     // The pair is stable per `pairKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pairKey, blockedByDrafts, projectId, state, session, backend, viewer, treeKind, ontologyPath, pendingEdit, syncCurrent, openNewer, canReview, scope, hasFilters, current, focusRequest, guard, patchUrl, router, move, leave, announce]);
+  }, [pairKey, blockedByDrafts, projectId, state, session, backend, viewer, treeKind, ontologyPath, accessToken, goToNeedsParent, pendingEdit, syncCurrent, openNewer, canReview, scope, hasFilters, current, focusRequest, guard, patchUrl, router, move, leave, announce]);
 
   useEffect(() => {
     if (!actionsRef) return;
@@ -421,7 +438,7 @@ export function ReviewModeProvider({
   return (
     <ReviewModeContext.Provider value={value}>
       {children}
-      <Dialog open={!!held && !!pendingEdit && !session.confirmation} onOpenChange={(open) => { if (!open && !keeping) setHeld(undefined); }}>
+      <Dialog open={!!held && !!pendingEdit && !session.confirmation && !session.orphanPrompt} onOpenChange={(open) => { if (!open && !keeping) setHeld(undefined); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Keep your unsaved edit?</DialogTitle>

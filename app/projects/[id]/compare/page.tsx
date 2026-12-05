@@ -30,6 +30,7 @@ import {
   type CompareFilters,
   type CompareItem,
 } from "@/lib/api/compare";
+import { OrphanDialog } from "@/components/review/OrphanDialog";
 import { ApiError, getApiErrorMessage } from "@/lib/api/client";
 import { canRevise, changeControlLabel, countLabel, describeFilters, entityTypeLabel, shortIri } from "@/lib/compare/format";
 import { compareKey, useCompare, useCompareBackend, useComparePermission, useCompareRefs } from "@/lib/hooks/useCompare";
@@ -420,6 +421,7 @@ export default function ComparePage() {
               {review.confirmation && (
                 <DecisionConfirmation confirmation={review.confirmation} disabled={actionsBlocked} onConfirm={() => void review.confirm()} onCancel={review.cancel} />
               )}
+              <OrphanDialog session={review} projectId={id} accessToken={session?.accessToken} branch={head} />
             </section> : (
               <p role="status" className="text-sm text-slate-600 dark:text-slate-400">
                 {permission.isLoading ? "Checking review access…" : permission.isError

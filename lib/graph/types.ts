@@ -13,6 +13,8 @@ export interface GraphNodeReview {
   /** Changes on the class, and how many still wait for a decision. */
   total: number;
   undecided: number;
+  /** The class has no parent that will reach the pull request. */
+  needsParent?: boolean;
   /**
    * Set only while review filters are on: how many of those changes the filters match.
    * A class with `matching.total === 0` sits outside the filters and draws dimmed.

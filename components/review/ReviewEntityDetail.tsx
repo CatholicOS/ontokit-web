@@ -109,6 +109,8 @@ export function ReviewEntityDetail({ iri, kind, branch, review, source, children
   const move = parentChanges?.some(({ change_type }) => change_type === "parent_added")
     && parentChanges.some(({ change_type }) => change_type === "parent_removed") ? parentChanges : undefined;
   const changedValue = (item: CompareItem) => fromBase ? item.before : item.after;
+  // One row carries the "Needs parent" marker: the class's own declaration when the draft adds it.
+  const flaggedId = (items.find((item) => item.needs_parent && item.change_type === "entity_added") ?? items.find((item) => item.needs_parent))?.change_id;
   const annotationIris = [...groups.keys()].filter((key) => key.includes(":") && ![LABEL_IRI, COMMENT_IRI, DEFINITION_IRI].includes(key));
 
   return children({
@@ -128,9 +130,9 @@ export function ReviewEntityDetail({ iri, kind, branch, review, source, children
     rows: (section) => {
       if (section === "parents" && move) {
         const actionItem = move.find((item) => item.change_id === selectedId) ?? move[0];
-        return <ReviewChangeRow key={move[0].change_id} item={actionItem} move={move} />;
+        return <ReviewChangeRow key={move[0].change_id} item={actionItem} move={move} needsParent={move.some((item) => item.change_id === flaggedId)} />;
       }
-      return groups.get(section)?.map((item) => <ReviewChangeRow key={item.change_id} item={item} />);
+      return groups.get(section)?.map((item) => <ReviewChangeRow key={item.change_id} item={item} needsParent={item.change_id === flaggedId} />);
     },
     literals: (section, values) => {
       const changed = groups.get(section);

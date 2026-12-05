@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Check, CornerDownRight, Minus, PenLine, Pencil, Plus, Sparkles, X } from "lucide-react";
+import { Check, CornerDownRight, Minus, PenLine, Pencil, Plus, Sparkles, Unlink, X } from "lucide-react";
 import { LanguageFlag } from "@/components/editor/LanguageFlag";
 import { CompareValueText, ORIGIN_DESCRIPTIONS } from "@/components/compare/CompareChangeRow";
 import { OriginBadge } from "@/components/changes/OriginBadge";
@@ -63,7 +63,12 @@ function ValueLine({ caption, hidden, terms, tone }: { caption: string; hidden?:
 
 const ACTION = "h-7 gap-1 px-2 text-xs max-md:min-h-11 max-md:px-2.5 max-md:text-sm";
 
-export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: CompareItem[] }) {
+export function ReviewChangeRow({ item, move, needsParent = false }: {
+  item: CompareItem;
+  move?: CompareItem[];
+  /** The class has no parent that will reach the pull request; this row carries the marker and its action. */
+  needsParent?: boolean;
+}) {
   const review = useReviewMode();
   const session = review?.session;
   const sessionRef = useRef(session);
@@ -183,6 +188,13 @@ export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: Comp
     });
   }
 
+  function chooseParent() {
+    review?.guard(() => {
+      review.selectChange(item);
+      void sessionRef.current?.chooseParent(item);
+    });
+  }
+
   function revise() {
     review?.guard(async () => {
       review.selectChange(item);
@@ -270,6 +282,21 @@ export function ReviewChangeRow({ item, move }: { item: CompareItem; move?: Comp
         </div>
         )}
       </div>
+
+      {needsParent && (
+        <p data-testid="needs-parent" className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-amber-950 dark:text-amber-100">
+          <span className="inline-flex items-center gap-1 font-semibold">
+            <Unlink className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" aria-hidden="true" />Needs parent
+          </span>
+          <span className="text-slate-700 dark:text-slate-300">Stays out of the pull request until it has one.</span>
+          {review.canReview && (
+            <Button type="button" size="sm" variant="outline" className={cn(ACTION, "bg-white dark:bg-slate-900")}
+              aria-label={`Choose parent for ${item.entity.label || shortIri(item.entity.iri)}`} disabled={disabled} onClick={chooseParent}>
+              Choose parent
+            </Button>
+          )}
+        </p>
+      )}
 
       {review.canReview && editing && (
         <form

@@ -9,6 +9,8 @@ import { changeId } from "./changeId";
 
 export const COMPARE_DEMO_PROJECT_ID = "compare-demo";
 export const COMPARE_DEMO_LARGE_PROJECT_ID = "compare-demo-large";
+/** The demo ontology plus a draft-added class with children, for the "children left without a parent" flow. */
+export const COMPARE_DEMO_ORPHANS_PROJECT_ID = "compare-demo-orphans";
 export const COMPARE_DEMO_BASE = "main";
 export const COMPARE_DEMO_HEAD = "ai-draft/enrichment-2026-12-04";
 export const COMPARE_DEMO_BATCH = "enrich-2026-12-04";
@@ -178,6 +180,55 @@ export function buildDemoItems(): CompareItem[] {
   return rows.map((row) => row !== added && row.entity.iri === added.entity.iri
     ? { ...row, depends_on: added.change_id }
     : row);
+}
+
+const ORPHAN_CASE = {
+  sublease: entity("Sublease", "Sublease"),
+  residential: entity("ResidentialSublease", "Residential sublease"),
+  commercial: entity("CommercialSublease", "Commercial sublease"),
+  deposit: entity("SubleaseDeposit", "Sublease deposit"),
+};
+
+/**
+ * The demo hierarchy plus the orphan case, shaped like the API's review seed:
+ * the draft adds Sublease under Lease, two children whose only parent is
+ * Sublease, and Sublease deposit, which also sits under Payment.
+ */
+export function buildOrphanDemoHierarchy(): FixtureNode[] {
+  const { sublease, residential, commercial, deposit } = ORPHAN_CASE;
+  const added = (target: Entity, parents: string[]): FixtureNode =>
+    ({ iri: target.iri, label: target.label, kind: "class", base: null, head: parents });
+  return [
+    ...buildDemoHierarchy(),
+    added(sublease, [E.lease.iri]),
+    added(residential, [sublease.iri]),
+    added(commercial, [sublease.iri]),
+    added(deposit, [sublease.iri, `${NS}Payment`]),
+  ];
+}
+
+export function buildOrphanDemoItems(): CompareItem[] {
+  const { sublease, residential, commercial, deposit } = ORPHAN_CASE;
+  const rows: CompareItem[] = [];
+  // A person added Sublease; the AI proposed the classes under it. An origin filter can then reject the parent alone.
+  const declare = (target: Entity, parents: string[], origin: CompareOrigin = "ai") => {
+    const declaration = item({ entity: target, change_type: "entity_added", after: "http://www.w3.org/2002/07/owl#Class", origin });
+    rows.push(
+      declaration,
+      { ...item({ entity: target, change_type: "label_added", property: PROPERTY.label, language: "en", after: target.label, origin }), depends_on: declaration.change_id, depends_on_ids: [declaration.change_id] },
+    );
+    for (const parent of parents) {
+      // A link to another added class needs both declarations, as the API reports it.
+      const other = rows.find((row) => row.change_type === "entity_added" && row.entity.iri === parent);
+      const needs = [declaration.change_id, ...(other ? [other.change_id] : [])];
+      rows.push({ ...item({ entity: target, change_type: "parent_added", property: PROPERTY.subClassOf, after: parent, origin }), depends_on: needs[0], depends_on_ids: needs });
+    }
+  };
+  declare(sublease, [E.lease.iri], "human");
+  declare(residential, [sublease.iri]);
+  declare(commercial, [sublease.iri]);
+  declare(deposit, [sublease.iri, `${NS}Payment`]);
+  return [...buildDemoItems(), ...rows];
 }
 
 /** Better wording the mocked AI returns for a revise request, keyed by entity local name + language. */
