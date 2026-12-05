@@ -755,7 +755,7 @@ describe("project Changes page", () => {
     expect(screen.getByRole("region", { name: "Filters" })).toBeDefined();
     expect(screen.queryByRole("group", { name: "Author" })).toBeNull();
     expect(container.textContent).not.toMatch(/undefined|null|Unknown author/);
-    expect(screen.queryByText("Sign in as a project member to filter changes by author.")).toBeNull();
+    expect(screen.queryByText("Only project members can filter changes by author.")).toBeNull();
   });
 
   it("explains a forbidden author filter and offers the unfiltered feed", async () => {
@@ -764,8 +764,8 @@ describe("project Changes page", () => {
     const { rerender } = render(page());
 
     const results = await screen.findByRole("region", { name: "Changed entities" });
-    expect(await within(results).findByText("Sign in as a project member to filter changes by author.")).toBeDefined();
-    expect(within(results).getByRole("status").textContent).toBe("Sign in as a project member to filter changes by author.");
+    expect(await within(results).findByText("Only project members can filter changes by author.")).toBeDefined();
+    expect(within(results).getByRole("status").textContent).toBe("Only project members can filter changes by author.");
     expect(screen.queryByText("Failed to load changes")).toBeNull();
     expect(within(results).queryByRole("button", { name: "Retry" })).toBeNull();
 
@@ -773,7 +773,7 @@ describe("project Changes page", () => {
     expect(navigation.search).toBe("");
     rerender(page());
     expect(await screen.findByRole("link", { name: "Lease" })).toBeDefined();
-    expect(screen.queryByText("Sign in as a project member to filter changes by author.")).toBeNull();
+    expect(screen.queryByText("Only project members can filter changes by author.")).toBeNull();
   });
 
   it("explains an author link a redacted reader cannot apply and keeps the feed", async () => {
@@ -784,14 +784,14 @@ describe("project Changes page", () => {
     const { rerender } = render(page());
 
     expect(await screen.findByRole("link", { name: "Lease" })).toBeDefined();
-    expect(await screen.findByText("Sign in as a project member to filter changes by author.")).toBeDefined();
+    expect(await screen.findByText("Only project members can filter changes by author.")).toBeDefined();
     expect(requests.every((params) => !params.has("author"))).toBe(true);
     expect(screen.queryByRole("group", { name: "Author" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear author filter" }));
     expect(navigation.search).toBe("?origin=human");
     rerender(page());
-    expect(screen.queryByText("Sign in as a project member to filter changes by author.")).toBeNull();
+    expect(screen.queryByText("Only project members can filter changes by author.")).toBeNull();
   });
 
   it("applies at most 50 authors from a link and says so", async () => {

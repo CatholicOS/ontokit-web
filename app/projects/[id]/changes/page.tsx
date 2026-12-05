@@ -37,7 +37,7 @@ function matchingItems(pages: ProjectChangesResponse[], kinds: readonly NetChang
   return kinds.length ? items.filter((item) => kinds.includes(item.net_change)) : items;
 }
 
-const AUTHOR_FILTER_FORBIDDEN = "Sign in as a project member to filter changes by author.";
+const AUTHOR_FILTER_FORBIDDEN = "Only project members can filter changes by author.";
 
 function isForbidden(error: unknown) {
   return error instanceof ApiError && error.status === 403;
