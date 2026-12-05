@@ -168,17 +168,26 @@ test("asks before a reject that strands classes; Cancel writes nothing; each opt
   await expect(ask).toContainText("The draft added these classes under the one you are rejecting.");
   // 6 changes on and under Sublease, plus the 2 changes each child holds beyond its link: the closure counts once.
   await expect(ask.getByRole("button", { name: "Reject 10 changes" })).toBeVisible();
+  // The line under the options says exactly what the selected one writes, and changes with it.
+  const writes = ask.getByTestId("orphan-writes");
+  const shared = "Rejects 6 changes: this one and 5 that depend on it (on Commercial sublease, Residential sublease, Sublease, and 1 other).";
+  await expect(writes).toHaveText(`Reject children too: ${shared} Also rejects 4 more changes on Commercial sublease and Residential sublease: 10 changes in all.`);
+  await expect(ask).not.toContainText("Also rejects 5 dependent changes");
   await view.shot("orphan-dialog");
 
   await options.getByRole("radio", { name: /^Decide later/ }).check();
   await expect(ask.getByRole("button", { name: "Reject 6 changes" })).toBeVisible();
   await expect(ask).toContainText("out of the pull request until each has a parent");
+  await expect(writes).toHaveText(`Decide later: ${shared} Decides nothing else on Commercial sublease and Residential sublease; any change you accepted on them goes back to undecided.`);
 
   await options.getByRole("radio", { name: /^Keep and move under/ }).check();
   await expect(ask.getByRole("combobox", { name: "New parent" })).toHaveValue("");
   await expect(ask.getByRole("combobox", { name: "New parent" }).locator("option:checked")).toHaveText("Lease");
   await expect(ask).toContainText("Lease is the parent of the rejected class.");
-  await expect(ask.getByRole("button", { name: "Reject and move 2 classes" })).toBeVisible();
+  await expect(ask.getByRole("button", { name: "Reject 6 changes, move 2 classes" })).toBeVisible();
+  // A move rejects only the shared six; the kept classes' own changes are not among them.
+  await expect(writes).toHaveText(`Keep and move under: ${shared} Accepts Commercial sublease and Residential sublease with their new parent links, and decides nothing else on them.`);
+  await expect(ask).toContainText("Adds each new parent link to the draft and accepts it with its class. Their other changes stay undecided.");
   await view.shot("orphan-dialog-move");
 
   // Escape cancels, focus returns inside the change the reviewer was on, and nothing was written.
@@ -232,7 +241,7 @@ test("keeps the children under a new parent and carries the new draft head forwa
   await ask.getByRole("button", { name: /Contract/ }).first().click();
   await expect(ask.getByRole("combobox", { name: "New parent" }).locator("option:checked")).toHaveText("Contract");
   await ask.getByRole("combobox", { name: "New parent" }).selectOption({ label: "Lease" });
-  await ask.getByRole("button", { name: "Reject and move 2 classes" }).click();
+  await ask.getByRole("button", { name: "Reject 6 changes, move 2 classes" }).click();
   await expect(ask).toHaveCount(0);
 
   // The move committed to the draft. The session follows the new head: no "draft changed" notice, no error.
@@ -243,8 +252,9 @@ test("keeps the children under a new parent and carries the new draft head forwa
   await expect(view.change(/^Entity added.* on Residential sublease$/)).toContainText("Accepted");
   await expect(page.getByTestId("needs-parent")).toHaveCount(0);
 
-  // The next decision writes against the new head first time.
+  // The next decision writes against the new head first time. The move left the label undecided, as it said.
   const label = view.change(/^Label added, English.* on Residential sublease$/);
+  await expect(label).not.toContainText(/Accepted|Rejected/);
   await label.getByRole("button", { name: /^Accept for/ }).click();
   await expect(label).toContainText("Accepted");
   await expect(view.bar).not.toContainText("Someone changed this draft");
@@ -279,7 +289,7 @@ test("decides later: Needs parent marks, the reverse guard, and the pull request
   // Accepting the class is the reverse guard: its only parent was rejected, so the only way through is a move.
   await view.change(/^Entity added.* on Commercial sublease$/).getByRole("button", { name: /^Accept for/ }).click();
   const guard = dialog(page);
-  await expect(guard).toHaveAccessibleName("Commercial sublease's parent, Sublease, was rejected");
+  await expect(guard).toHaveAccessibleName("Commercial sublease’s parent, Sublease, was rejected");
   await expect(guard.getByRole("radio")).toHaveCount(0);
   await expect(guard.getByRole("combobox", { name: "New parent" }).locator("option:checked")).toHaveText("Lease");
   await expect(guard.getByRole("button", { name: "Accept and move Commercial sublease" })).toBeVisible();
@@ -287,11 +297,26 @@ test("decides later: Needs parent marks, the reverse guard, and the pull request
   await guard.getByRole("button", { name: "Cancel" }).click();
   await expect(view.change(/^Entity added.* on Commercial sublease$/)).not.toContainText("Accepted");
 
-  // "Choose parent" opens the same move, and taking it clears the flag.
+  // The graph card carries the same marker.
+  if (!view.phone) {
+    await page.getByRole("group", { name: "Review view" }).getByRole("button", { name: "Graph" }).click();
+    const card = page.getByTestId("graph-pane").getByTestId("graph-needs-parent").first();
+    await expect(card).toHaveText("Needs parent");
+    await view.shot("needs-parent-graph");
+    await page.getByRole("group", { name: "Review view" }).getByRole("button", { name: "Tree" }).click();
+    await expect(marker).toHaveCount(1);
+  }
+
+  // "Choose parent" moves the class. The API moves a class only by accepting it, and the dialog says so.
   await marker.getByRole("button", { name: "Choose parent for Commercial sublease" }).click();
+  await expect(dialog(page)).toHaveAccessibleName("Choose a parent for Commercial sublease");
+  await expect(dialog(page)).toContainText("The review moves a class only as part of accepting it. This accepts Commercial sublease and the new parent link; its other changes stay undecided.");
+  await view.shot("choose-parent");
   await dialog(page).getByRole("button", { name: "Accept and move Commercial sublease" }).click();
   await expect(dialog(page)).toHaveCount(0);
   await expect(page.getByTestId("needs-parent")).toHaveCount(0);
+  await expect(view.change(/^Entity added.* on Commercial sublease$/)).toContainText("Accepted");
+  await expect(view.change(/^Label added, English.* on Commercial sublease$/)).not.toContainText(/Accepted|Rejected/);
   await expect(count).toHaveText("1 needs parent");
 
   // The pull request says how many classes it left out and why, with a way to the first one.
@@ -326,4 +351,26 @@ test("a bulk reject asks once for the whole batch", async ({ page, baseURL }, te
   await view.bar.getByRole("button", { name: "Remove filter: From Human" }).click();
   await view.open("Residential sublease");
   await expect(view.change(/^Entity added.* on Residential sublease$/)).toContainText("Rejected");
+});
+
+test("rejecting children that hold an acceptance names the overturn before it writes", async ({ page, baseURL }, testInfo) => {
+  const view = await enter(page, baseURL, testInfo.project.name);
+  // The reviewer accepts a child's label first; the acceptance brings the class's declaration with it.
+  await view.open("Commercial sublease");
+  const label = view.change(/^Label added, English.* on Commercial sublease$/);
+  await label.getByRole("button", { name: /^Accept for/ }).click();
+  await page.getByRole("dialog", { name: "Accept 2 changes?" }).getByRole("button", { name: "Accept 2 changes" }).click();
+  await expect(label).toContainText("Accepted");
+
+  await rejectSublease(page, view);
+  const ask = dialog(page);
+  const overturns = ask.getByTestId("orphan-overturns");
+  await expect(overturns).toHaveText("This also overturns 2 changes you accepted.");
+  await view.shot("orphan-dialog-overturn");
+  // The other options overturn nothing by rejection, and the count on the button follows the option.
+  await ask.getByRole("button", { name: /^Reject \d+ changes$/ }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(view.bar.getByRole("alert")).toHaveCount(0);
+  await view.open("Commercial sublease");
+  await expect(view.change(/^Label added, English.* on Commercial sublease$/)).toContainText("Rejected");
 });

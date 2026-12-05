@@ -14,6 +14,8 @@ import {
   orphanConfirmLabel,
   orphanLine,
   orphanTitle,
+  policyWrites,
+  policyDescription,
   orphanWriteCount,
   orphansNeedingDecision,
   parentChoices,
@@ -123,9 +125,37 @@ describe("copy", () => {
     expect(orphanTitle({ guard: "reject", kind: "single", orphans: [gecko, iguana], item })).toBe("Rejecting Reptile leaves 2 classes without a parent");
     expect(orphanTitle({ guard: "reject", kind: "single", orphans: [gecko], item })).toBe("Rejecting Reptile leaves 1 class without a parent");
     expect(orphanTitle({ guard: "reject", kind: "bulk", orphans: [gecko, iguana] })).toBe("Rejecting these changes leaves 2 classes without a parent");
-    expect(orphanTitle({ guard: "accept", kind: "single", orphans: [gecko], rejectedParents: ["Reptile"] })).toBe("Gecko's parent, Reptile, was rejected");
-    expect(orphanTitle({ guard: "accept", kind: "single", orphans: [gecko] })).toBe("Gecko's only parent was rejected");
+    expect(orphanTitle({ guard: "accept", kind: "single", orphans: [gecko], rejectedParents: ["Reptile"] })).toBe("Gecko’s parent, Reptile, was rejected");
+    expect(orphanTitle({ guard: "accept", kind: "single", orphans: [gecko] })).toBe("Gecko’s only parent was rejected");
     expect(orphanTitle({ guard: "accept", kind: "bulk", orphans: [gecko, iguana] })).toBe("Parents of 2 classes were rejected");
+  });
+
+  it("titles a move the reviewer asked for by what it does", () => {
+    expect(orphanTitle({ guard: "accept", kind: "single", orphans: [gecko], intent: "choose_parent" })).toBe("Choose a parent for Gecko");
+  });
+
+  it("states what each option writes, from the API's own counts", () => {
+    // The API seed: rejecting Reptile plans 6 rejections (1 chosen, 5 dependent); the cascade adds 4.
+    const closure = ["Basilisk", "Gecko", "Iguana", "Reptile", "Reptile"].map((label, index) => ({ change_id: `c${index}`, iri: label, label }));
+    const preview = { will_change: 6, closure } as never;
+    const subject = { kind: "single" as const, orphans: [gecko, iguana] };
+    const shared = "Rejects 6 changes: this one and 5 that depend on it (on Basilisk, Gecko, Iguana, and 1 other).";
+    expect(policyWrites("reject_descendants", subject, preview, { changes: 4, will_overwrite: { accepted: 0 } }))
+      .toEqual([shared, "Also rejects 4 more changes on Gecko and Iguana: 10 changes in all."]);
+    expect(policyWrites("reparent", subject, preview, { changes: 4 }))
+      .toEqual([shared, "Accepts Gecko and Iguana with their new parent links, and decides nothing else on them."]);
+    expect(policyWrites("leave_undecided", subject, preview, { changes: 4 }))
+      .toEqual([shared, "Decides nothing else on Gecko and Iguana; any change you accepted on them goes back to undecided."]);
+    // No cascade from an older API: no invented number.
+    expect(policyWrites("reject_descendants", { kind: "single", orphans: [gecko] }, preview)[1]).toBe("Also rejects every change on Gecko.");
+    expect(policyWrites("reparent", { kind: "bulk", orphans: [gecko] }, { will_change: 3, closure: [] } as never))
+      .toEqual(["Rejects 3 changes.", "Accepts Gecko with its new parent link, and decides nothing else on it."]);
+    expect(policyWrites("reparent", subject, undefined)).toEqual([]);
+  });
+
+  it("says a move leaves the kept classes' other changes undecided", () => {
+    expect(policyDescription("reparent", [gecko, iguana])).toBe("Keeps these classes. Adds each new parent link to the draft and accepts it with its class. Their other changes stay undecided.");
+    expect(policyDescription("reparent", [gecko])).toBe("Keeps this class. Adds the new parent link to the draft and accepts it with the class. Its other changes stay undecided.");
   });
 
   it("shows a descendant count only above zero", () => {
@@ -136,9 +166,10 @@ describe("copy", () => {
 
   it("names the action and the count on the primary button", () => {
     expect(orphanConfirmLabel("reject_descendants", "reject", [gecko, iguana], { changes: 10, exact: true })).toBe("Reject 10 changes");
-    expect(orphanConfirmLabel("reject_descendants", "reject", [gecko], { changes: 10, exact: false })).toBe("Reject with all subclasses");
-    expect(orphanConfirmLabel("reparent", "reject", [gecko, iguana], { changes: 6, exact: true })).toBe("Reject and move 2 classes");
-    expect(orphanConfirmLabel("reparent", "reject", [gecko], { changes: 6, exact: true })).toBe("Reject and move 1 class");
+    expect(orphanConfirmLabel("reject_descendants", "reject", [gecko], { changes: 10, exact: false })).toBe("Reject 10 or more changes");
+    expect(orphanConfirmLabel("reparent", "reject", [gecko, iguana], { changes: 6, exact: true })).toBe("Reject 6 changes, move 2 classes");
+    expect(orphanConfirmLabel("reparent", "reject", [gecko], { changes: 6, exact: true })).toBe("Reject 6 changes, move 1 class");
+    expect(orphanConfirmLabel("reparent", "reject", [gecko], { changes: undefined, exact: false })).toBe("Reject and move 1 class");
     expect(orphanConfirmLabel("leave_undecided", "reject", [gecko], { changes: 6, exact: true })).toBe("Reject 6 changes");
     expect(orphanConfirmLabel("leave_undecided", "reject", [gecko], { changes: undefined, exact: false })).toBe("Reject and decide later");
     expect(orphanConfirmLabel("reparent", "accept", [gecko], { changes: 1, exact: true })).toBe("Accept and move Gecko");

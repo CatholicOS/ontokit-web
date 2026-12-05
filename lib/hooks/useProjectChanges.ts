@@ -28,6 +28,8 @@ export function useProjectChanges(
     staleTime: 60_000,
     retry: (failureCount, error) => {
       if (isChangesValidationError(error)) return false;
+      // A refusal is an answer: readers who may not filter by author see why at once.
+      if (error instanceof ApiError && error.status === 403) return false;
       if (typeof retry === "function") return retry(failureCount, error);
       return typeof retry === "number" ? failureCount < retry : retry;
     },

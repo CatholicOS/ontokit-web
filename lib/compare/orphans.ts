@@ -271,7 +271,7 @@ export function policyWrites(
   const many = orphans.length !== 1;
   const names = namedClasses(orphans);
   const dependents = preview.closure.length;
-  const on = dependents ? ` on ${nameList(preview.closure.map(({ label }) => label))}` : "";
+  const on = dependents ? ` (on ${nameList(preview.closure.map(({ label }) => label))})` : "";
   const rejected = countLabel(preview.will_change, "change");
   const shared = !dependents ? `Rejects ${rejected}.`
     : kind === "single" && preview.will_change - dependents === 1
@@ -284,7 +284,7 @@ export function policyWrites(
     return [shared, `Also rejects ${countLabel(cascade.changes, "more change")} on ${names}${below}: ${countLabel(preview.will_change + cascade.changes, "change")} in all.`];
   }
   if (policy === "reparent") {
-    return [shared, `Accepts ${names} and ${many ? "their new parent links" : "its new parent link"}. ${many ? "Their" : "Its"} other changes stay undecided.`];
+    return [shared, `Accepts ${names} with ${many ? "their new parent links" : "its new parent link"}, and decides nothing else on ${many ? "them" : "it"}.`];
   }
   return [shared, `Decides nothing else on ${names}; any change you accepted on ${many ? "them" : "it"} goes back to undecided.`];
 }

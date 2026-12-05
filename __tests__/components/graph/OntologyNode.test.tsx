@@ -221,4 +221,15 @@ describe("OntologyNode", () => {
     const btn = screen.getByRole("button");
     expect(btn.getAttribute("aria-label")).toBe("TestClass");
   });
+
+  it("marks a class that needs a parent, in words and in its accessible name", () => {
+    render(<OntologyNode {...makeProps({ review: { change: "added", total: 3, undecided: 3, needsParent: true } })} />);
+    expect(screen.getByTestId("graph-needs-parent").textContent).toBe("Needs parent");
+    expect(screen.getByRole("button").getAttribute("aria-label")).toMatch(/^TestClass, .*needs parent$/);
+  });
+
+  it("shows no Needs parent marker on a class that has one", () => {
+    render(<OntologyNode {...makeProps({ review: { change: "added", total: 3, undecided: 3 } })} />);
+    expect(screen.queryByTestId("graph-needs-parent")).toBeNull();
+  });
 });

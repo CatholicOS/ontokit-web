@@ -47,6 +47,33 @@ describe("fixture backend: orphans", () => {
     expect((await load()).page.summary.by_decision.rejected ?? 0).toBe(0);
   });
 
+  it("reports a class whose own last parent link is rejected, as the API does", async () => {
+    const { pair, pick } = await load();
+    const link = pick("Commercial sublease", "parent_added", "Sublease");
+    const preview = await backend.previewDecisions(pair, { decision: "rejected", change_ids: [link.change_id] });
+    expect(preview.orphans!.map(({ label }) => label)).toEqual(["Commercial sublease"]);
+    expect(preview.orphans![0].suggested_parents).toEqual([{ iri: `${ns}Lease`, label: "Lease", reason: "parent of the rejected class" }]);
+    // The cascade is the class's other two changes: its declaration and its label.
+    expect(preview.cascade).toEqual({ changes: 2, will_overwrite: { accepted: 0, rejected: 0 } });
+    const refused = await detail(backend.setDecisions(pair, reject(link)));
+    expect(refused).toMatchObject({ status: 409, detail: { code: "orphans_need_decision" } });
+    const moved = await backend.setDecisions(pair, reject(link), { orphan_policy: "reparent" });
+    expect(moved.head_sha).toBeTruthy();
+    const after = await load();
+    expect(after.pick("Commercial sublease", "parent_added", "Sublease").decision?.decision).toBe("rejected");
+    expect(after.pick("Commercial sublease", "parent_added", "Lease").decision?.decision).toBe("accepted");
+    expect(after.pick("Commercial sublease", "entity_added").decision?.decision).toBe("accepted");
+    expect(after.pick("Commercial sublease", "label_added").decision).toBeNull();
+    // The parent class itself was never touched.
+    expect(after.pick("Sublease", "entity_added").decision).toBeNull();
+  });
+
+  it("does not report a moved class when the move is rejected as a unit: its base parent comes back", async () => {
+    const { pair } = await load();
+    const preview = await backend.previewDecisions(pair, { decision: "rejected", filters: { origin: ["human"] } });
+    expect(preview.orphans!.map(({ label }) => label)).toEqual(["Commercial sublease", "Residential sublease"]);
+  });
+
   it("answers 409 and stores nothing when a write names no policy", async () => {
     const { pair, pick } = await load();
     const refused = await detail(backend.setDecisions(pair, reject(pick("Sublease", "entity_added"))));

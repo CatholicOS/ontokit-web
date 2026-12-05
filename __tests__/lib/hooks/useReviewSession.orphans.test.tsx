@@ -282,4 +282,51 @@ describe("useReviewSession: classes left without a parent", () => {
     await act(async () => { expect(await result.current.resolveOrphans({ policy: "reject_descendants", overwrite: true })).toMatchObject({ status: "saved", updated: 10 }); });
     expect(write.mock.calls.at(-1)![2]).toEqual({ orphan_policy: "reject_descendants", overwrite: true });
   });
+
+  it("shows the question closing on Cancel and keeps the action wrappers fixed", async () => {
+    const result = await ready(session());
+    const all = await items();
+    const { resolveOrphans, chooseParent, firstNeedsParent } = result.current;
+    await act(async () => { await result.current.decide(pick(all, "Sublease", "entity_added"), "rejected"); });
+    expect(result.current.orphanPrompt).toBeTruthy();
+    // Cancel changes nothing but the prompt: the memoized session must still publish it.
+    act(() => result.current.cancelOrphans());
+    expect(result.current.orphanPrompt).toBeUndefined();
+    expect(result.current.resolveOrphans).toBe(resolveOrphans);
+    expect(result.current.chooseParent).toBe(chooseParent);
+    expect(result.current.firstNeedsParent).toBe(firstNeedsParent);
+    expect(await rejectedCount()).toBe(0);
+  });
+
+  it("writes once when the answer is submitted twice", async () => {
+    const result = await ready(session());
+    const all = await items();
+    await act(async () => { await result.current.decide(pick(all, "Sublease", "entity_added"), "rejected"); });
+    const write = vi.spyOn(backend, "setDecisions");
+    await act(async () => {
+      const [first, second] = await Promise.all([
+        result.current.resolveOrphans({ policy: "leave_undecided" }),
+        result.current.resolveOrphans({ policy: "leave_undecided" }),
+      ]);
+      expect(first.status).toBe("saved");
+      expect(second.status).toBe("blocked");
+    });
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks a move the reviewer asked for, so the dialog can say it also accepts the class", async () => {
+    const result = await ready(session());
+    const all = await items();
+    await act(async () => { await result.current.decide(pick(all, "Sublease", "entity_added"), "rejected"); });
+    await act(async () => { await result.current.resolveOrphans({ policy: "leave_undecided" }); });
+    const flagged = pick(await items(), "Commercial sublease", "entity_added");
+    expect(flagged.needs_parent).toBe(true);
+    await act(async () => { expect((await result.current.chooseParent(flagged)).status).toBe("confirm"); });
+    expect(result.current.orphanPrompt).toMatchObject({ guard: "accept", intent: "choose_parent" });
+    await act(async () => { await result.current.resolveOrphans({ policy: "reparent" }); });
+    const after = await items();
+    expect(pick(after, "Commercial sublease", "entity_added").decision?.decision).toBe("accepted");
+    // The move decides the class and its link only; its label waits for the reviewer.
+    expect(pick(after, "Commercial sublease", "label_added").decision ?? null).toBeNull();
+  });
 });

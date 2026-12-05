@@ -315,8 +315,11 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
     if (decision === "rejected") {
       for (const node of nodes.values()) {
         if (node.kind !== "class" || !node.head?.length || gone(node.iri)) continue;
-        // The fixture reports a class only when a parent class itself goes; the API also reports one whose own last link is rejected.
-        if (!node.head.some((parent) => gone(parent))) continue;
+        // As the API: a class is stranded when its parent class goes, or when its own last parent link is rejected.
+        // Rejecting a move as a unit restores the base placement, so the class keeps a parent.
+        const restored = (structure().byEntity.get(node.iri) ?? []).some((item) =>
+          item.change_type === "parent_removed" && rejected(item.change_id) && !!item.before && !gone(item.before.value));
+        if (restored) continue;
         if (survivingParents(node.iri, rejectedNow).length > 0 && survivingParents(node.iri, rejected).length === 0) found.push(node.iri);
       }
     } else {
@@ -336,7 +339,8 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
         suggestions.set(parent, { iri: parent, label: target.label, reason });
       };
       for (const lost of [...(node.head ?? [])].sort()) {
-        if (!gone(lost)) continue;
+        const link = linkOf(iri, lost);
+        if (!gone(lost) && !(link && rejected(link.change_id))) continue;
         for (const above of [...(nodes.get(lost)?.head ?? [])].sort()) offer(above, "parent of the rejected class");
       }
       for (const parent of [...(node.base ?? [])].sort()) offer(parent, "parent in the base ontology");
