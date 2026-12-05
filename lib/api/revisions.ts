@@ -10,8 +10,8 @@ export interface RevisionCommit {
   hash: string;
   short_hash: string;
   message: string;
-  author_name: string;
-  author_email: string;
+  author_name: string | null;
+  author_email: string | null;
   timestamp: string;
   is_merge?: boolean;
   merged_branch?: string;
@@ -62,8 +62,8 @@ export interface BranchInfo {
   commits_behind: number;
   remote_commits_ahead: number | null;
   remote_commits_behind: number | null;
-  created_by_id?: string;
-  created_by_name?: string;
+  created_by_id?: string | null;
+  created_by_name?: string | null;
   can_delete: boolean;
   has_open_pr: boolean;
   has_delete_permission: boolean;

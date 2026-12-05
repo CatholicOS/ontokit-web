@@ -50,7 +50,7 @@ export function CompareValueText({ term, tone, label }: { term: CompareValue; to
         <bdi dir={iri ? "ltr" : "auto"} lang={language ?? undefined} className={iri ? "font-mono text-[13px]" : undefined}>
           {expanded ? value : preview}
         </bdi>
-        {datatype && <span className="ml-1 text-xs text-slate-600 dark:text-slate-400">Datatype <bdi dir="ltr">{datatype}</bdi></span>}
+        {datatype && <span className="ml-1 text-xs text-slate-600 dark:text-slate-400">Datatype <bdi dir="ltr" title={datatype}>{shortIri(datatype)}</bdi></span>}
       </span>
       {canExpand && (
         <button

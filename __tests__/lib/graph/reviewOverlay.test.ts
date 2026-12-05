@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyReviewOverlay, reviewStatuses } from "@/lib/graph/reviewOverlay";
+import { applyReviewOverlay, filterWords, isOutsideFilters, reviewStatuses } from "@/lib/graph/reviewOverlay";
 import { buildGraphView, describeGraphView, edgeLabel } from "@/lib/graph/lineage";
 import { createDemoEditor } from "@/lib/compare/fixtureEditor";
 import { buildDemoItems } from "@/lib/compare/fixtures";
@@ -107,5 +107,82 @@ describe("review overlay", () => {
     expect(description).toContain("Late payment fee subclass of Payment (removed in this draft)");
     expect(description).toContain("Late payment fee: removed in this draft");
     expect(description).toContain("Security deposit: moved in this draft");
+  });
+});
+
+describe("review filters on the graph", () => {
+  /** The changes a filter set matches, as the API would answer for them. */
+  const matching = (keep: (item: (typeof items)[number]) => boolean) => new Set(items.filter(keep).map(({ change_id }) => change_id));
+  const spanish = matching(({ language }) => language === "es");
+  const filtered = (local: string, ids: ReadonlySet<string>) =>
+    applyReviewOverlay({ head: graph(local, "head"), base: graph(local, "base"), items, focusId: `${ns}${local}`, matching: ids })!;
+
+  it("counts only the changes the filters match and keeps the whole count beside it", () => {
+    const statuses = reviewStatuses(items, spanish);
+    expect(statuses.get(`${ns}Lease`)).toEqual({ change: "changed", total: 5, undecided: 5, matching: { total: 1, undecided: 1 } });
+    expect(statuses.get(`${ns}RentEscalationClause`)).toEqual({ change: "added", total: 5, undecided: 5, matching: { total: 0, undecided: 0 } });
+  });
+
+  it("leaves the counts alone when no filter is on", () => {
+    expect(reviewStatuses(items).get(`${ns}Lease`)).toEqual({ change: "changed", total: 5, undecided: 5 });
+    expect(reviewStatuses(items, null).get(`${ns}Lease`)?.matching).toBeUndefined();
+    expect(overlay("Lease").edges.some((link) => link.outsideFilters)).toBe(false);
+  });
+
+  it("counts a decided matching change as decided", () => {
+    const lease = items.filter(({ entity }) => entity.iri === `${ns}Lease`);
+    const decided = lease.map((item) => (item.language === "es"
+      ? { ...item, decision: { decision: "accepted" as const, state: "current" as const } } as typeof item
+      : item));
+    expect(reviewStatuses(decided, spanish).get(`${ns}Lease`)).toEqual({ change: "changed", total: 5, undecided: 4, matching: { total: 1, undecided: 0 } });
+  });
+
+  it("counts a move as one decision when the filters match both of its parent changes", () => {
+    const moves = matching(({ change_type }) => change_type === "parent_added" || change_type === "parent_removed");
+    expect(reviewStatuses(items, moves).get(`${ns}SecurityDeposit`)).toEqual({ change: "moved", total: 4, undecided: 4, matching: { total: 1, undecided: 1 } });
+  });
+
+  it("still draws every change, and flags the classes and links the filters exclude", () => {
+    const data = filtered("Lease", spanish);
+    expect(data.nodes.map(({ id }) => id).sort()).toEqual(overlay("Lease").nodes.map(({ id }) => id).sort());
+    expect(data.edges.map(({ id, change }) => `${id}:${change}`).sort()).toEqual(overlay("Lease").edges.map(({ id, change }) => `${id}:${change}`).sort());
+    expect(isOutsideFilters(node(data, "Lease")?.review)).toBe(false);
+    expect(isOutsideFilters(node(data, "RentEscalationClause")?.review)).toBe(true);
+    // The Spanish filter matches neither the new subclass link nor the new see-also link.
+    expect(edge(data, "RentEscalationClause", "Lease")).toMatchObject({ change: "added", outsideFilters: true });
+    expect(data.edges.filter((link) => link.change).every((link) => link.outsideFilters)).toBe(true);
+    expect(data.edges.filter((link) => !link.change).some((link) => link.outsideFilters)).toBe(false);
+  });
+
+  it("keeps a link at full strength when the filters match the change behind it", () => {
+    const parents = matching(({ change_type }) => change_type === "parent_added");
+    const data = filtered("Lease", parents);
+    expect(edge(data, "RentEscalationClause", "Lease")).toMatchObject({ change: "added" });
+    expect(edge(data, "RentEscalationClause", "Lease")?.outsideFilters).toBeUndefined();
+    expect(isOutsideFilters(node(data, "Lease")?.review)).toBe(true);
+  });
+
+  it("dims a removed ghost link the filters exclude and not one they match", () => {
+    const removals = matching(({ change_type }) => change_type === "parent_removed");
+    expect(edge(filtered("Payment", removals), "SecurityDeposit", "Payment")).toMatchObject({ change: "removed" });
+    expect(edge(filtered("Payment", removals), "SecurityDeposit", "Payment")?.outsideFilters).toBeUndefined();
+    expect(edge(filtered("Payment", spanish), "SecurityDeposit", "Payment")).toMatchObject({ change: "removed", outsideFilters: true });
+  });
+
+  it("says in words what the filters leave of a class", () => {
+    expect(filterWords(undefined)).toBe("");
+    expect(filterWords({ change: "changed", total: 5, undecided: 5 })).toBe("");
+    expect(filterWords({ change: "changed", total: 5, undecided: 5, matching: { total: 5, undecided: 5 } })).toBe("");
+    expect(filterWords({ change: "changed", total: 5, undecided: 5, matching: { total: 1, undecided: 1 } })).toBe("1 of 5 changes match the filters, 1 to decide");
+    expect(filterWords({ change: "added", total: 5, undecided: 5, matching: { total: 0, undecided: 0 } })).toBe("filtered out: all 5 of its changes sit outside filters");
+    expect(filterWords({ change: "removed", total: 1, undecided: 1, matching: { total: 0, undecided: 0 } })).toBe("filtered out: its 1 change sits outside filters");
+  });
+
+  it("names filtered-out classes and links in the graph's description", () => {
+    const view = buildGraphView(filtered("Lease", spanish), `${ns}Lease`, [], { siblings: false, children: true });
+    const description = describeGraphView(view);
+    expect(description).toContain("Rent escalation clause subclass of Lease (added in this draft, outside filters)");
+    expect(description).toContain("Rent escalation clause: added in this draft, 5 of 5 changes undecided, filtered out: all 5 of its changes sit outside filters");
+    expect(description).toContain("Lease: changed in this draft, 5 of 5 changes undecided, 1 of 5 changes match the filters, 1 to decide");
   });
 });

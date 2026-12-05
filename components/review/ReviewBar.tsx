@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, Check, ChevronLeft, ChevronRight, GitPullRequest, History, LogOut, SlidersHorizontal, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronLeft, ChevronRight, GitPullRequest, History, LogOut, SlidersHorizontal, Unlink, X } from "lucide-react";
 import { CompareDigest } from "@/components/compare/CompareControls";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -18,8 +18,10 @@ import {
   countLabel,
   languageName,
 } from "@/lib/compare/format";
+import { POLICY_LABELS, leftOutNeedsParent, needsParentLabel } from "@/lib/compare/orphans";
 import { REVIEW_FILTER_KEYS, type ReviewFilterKey, type ReviewView } from "@/lib/review/reviewUrl";
 import { cn } from "@/lib/utils";
+import { OrphanDialog } from "./OrphanDialog";
 import { useReviewMode } from "./ReviewModeProvider";
 
 const focusRing = "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-primary-500 dark:focus-visible:ring-primary-400";
@@ -114,7 +116,8 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
 
   if (!review) return null;
   const { session, state, canReview, scope, hasFilters, projectId } = review;
-  const { counts, confirmation, bulkFailure, needsRenewalCount = 0 } = session;
+  const { counts, confirmation, bulkFailure, needsRenewalCount = 0, needsParentCount = 0 } = session;
+  const remembered = session.rememberedOrphanPolicy;
   const samePair = state.base === state.head;
   const tooLarge = session.loadError instanceof ApiError && session.loadError.status === 413;
   const empty = samePair || counts?.total === 0;
@@ -172,6 +175,20 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
             >
               <History aria-hidden="true" className="h-4 w-4" />
               {needsRenewalCount === 1 ? "1 needs renewal" : `${number(needsRenewalCount)} need renewal`}
+            </button>
+          )}
+          {needsParentCount > 0 && (
+            <button
+              type="button"
+              data-testid="review-needs-parent"
+              onClick={() => void review.goToNeedsParent()}
+              title="These classes stay out of the pull request until each has a parent. Go to the first."
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-400 bg-amber-50 px-2 text-sm font-medium text-amber-950 hover:bg-amber-100 max-md:h-11 dark:border-amber-600 dark:bg-amber-950/40 dark:text-amber-100 dark:hover:bg-amber-900/60", focusRing,
+              )}
+            >
+              <Unlink aria-hidden="true" className="h-4 w-4" />
+              {needsParentCount === 1 ? "1 needs parent" : `${number(needsParentCount)} need parent`}
             </button>
           )}
         </div>
@@ -313,9 +330,19 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
           </p>
         )}
         {session.pullRequestError && (
-          <p role="alert" className="flex items-center gap-2 font-medium text-red-700 dark:text-red-400">
+          <p role="alert" className="flex flex-wrap items-center gap-2 font-medium text-red-700 dark:text-red-400">
             <AlertTriangle aria-hidden="true" className="h-4 w-4" />
             {session.pullRequestError}
+            {session.leftOutNeedsParent > 0 && (
+              <Button type="button" size="sm" variant="outline" onClick={() => void review.goToNeedsParent()}>Go to first class</Button>
+            )}
+          </p>
+        )}
+        {session.pullRequest && session.leftOutNeedsParent > 0 && (
+          <p role="status" data-testid="review-left-out" className="flex flex-wrap items-center gap-2 text-amber-950 dark:text-amber-100">
+            <Unlink aria-hidden="true" className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+            {leftOutNeedsParent(session.leftOutNeedsParent)} Choose a parent, then update the pull request.
+            <Button type="button" size="sm" variant="outline" onClick={() => void review.goToNeedsParent()}>Go to first class</Button>
           </p>
         )}
       </div>
@@ -327,7 +354,7 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
               <span className="md:hidden">Filters and actions</span>
               <span className="max-md:hidden">Filters</span>
             </DialogTitle>
-            <DialogDescription>Filters narrow Tree, List, and Previous and Next. Graph marks every change on the classes it draws. Bulk actions cover the changes the filters match.</DialogDescription>
+            <DialogDescription>Filters narrow Tree, List, and Previous and Next. Graph draws every change on the classes it shows and dims the changes outside the filters. Bulk actions cover the changes the filters match.</DialogDescription>
           </DialogHeader>
           <div className="space-y-3 md:hidden">
             <ViewSwitch view={state.view} onChange={(view) => { setFiltersOpen(false); review.setView(view); }} />
@@ -336,6 +363,12 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
           {session.summary
             ? <CompareDigest summary={session.summary} filters={state.filters} onToggle={(key, value) => review.toggleFilter(key as ReviewFilterKey, value)} onClear={review.clearFilters} />
             : <p className="text-sm text-slate-600 dark:text-slate-400">Loading filters…</p>}
+          {remembered && (
+            <p data-testid="review-remembered-orphans" className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 text-sm text-slate-700 dark:border-slate-700 dark:text-slate-300">
+              Classes left without a parent: “{POLICY_LABELS[remembered].replace("…", "")}{remembered === "reparent" ? " suggested parent" : ""}” applies without asking.
+              <Button type="button" size="sm" variant="outline" onClick={session.forgetOrphanPolicy} className="max-md:h-11">Ask me each time</Button>
+            </p>
+          )}
         </DialogContent>
       </Dialog>
 
@@ -362,6 +395,8 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
         </ConfirmDialog>
       )}
 
+      <OrphanDialog session={session} projectId={projectId} accessToken={review.accessToken} branch={state.head} />
+
       <ConfirmDialog
         open={confirmingPullRequest}
         onOpenChange={setConfirmingPullRequest}
@@ -376,6 +411,7 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
         <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700 dark:text-slate-300">
           <li>{undecided === 0 ? "Every change is decided." : `${countLabel(undecided, "undecided change")} will be left out.`}</li>
           {needsRenewalCount > 0 && <li>{countLabel(needsRenewalCount, "decision")} {needsRenewalCount === 1 ? "needs" : "need"} renewal and will be left out.</li>}
+          {needsParentCount > 0 && <li>{needsParentLabel(needsParentCount)} and will be left out.</li>}
           <li>Rejected changes stay out.</li>
         </ul>
       </ConfirmDialog>

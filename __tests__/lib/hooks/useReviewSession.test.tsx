@@ -142,7 +142,8 @@ describe("useReviewSession", () => {
     const dependents = all.filter((item) => item.depends_on === declaration.change_id);
     // The initial preview finds the dependents already rejected.
     const snapshot = (await fixture.compare(refs));
-    await fixture.setDecisions(snapshot, dependents.map(({ change_id }) => ({ change_id, decision: "rejected" })));
+    // Rejecting a class's own parent links strands it, so the setup names a policy as the API requires.
+    await fixture.setDecisions(snapshot, dependents.map(({ change_id }) => ({ change_id, decision: "rejected" })), { orphan_policy: "leave_undecided" });
     const write = vi.spyOn(backend, "setDecisions").mockImplementationOnce(async (pair, marks) => {
       const changed = fixture.editHead(dependents.find(({ change_type }) => change_type === "definition_added")!.change_id, "Head changed the definition.");
       expect(changed.decision).toBeNull();

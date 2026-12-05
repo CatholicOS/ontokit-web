@@ -9,6 +9,7 @@ import type { CompareBackend, CompareDecision, CompareItem, CompareTreeKind } fr
 import { isCompareDemoProject } from "@/lib/compare/fixtureBackend";
 import { changeSummary, countLabel, describeFilters } from "@/lib/compare/format";
 import { useCompareBackend } from "@/lib/hooks/useCompare";
+import { useDefaultBranch } from "@/lib/context/BranchContext";
 import { useReviewSession, type ReviewSession } from "@/lib/hooks/useReviewSession";
 import {
   REVIEW_FILTER_KEYS,
@@ -61,8 +62,14 @@ export interface ReviewModeValue {
   /** The tree the reviewer is in; Previous and Next walk its order. The active tab's tree sets it. */
   treeKind: CompareTreeKind | undefined;
   setTreeKind: (kind: CompareTreeKind | undefined) => void;
+  /** A tab whose entities have no hierarchy (individuals) walks its own list; undefined hands the walk back to the tree. */
+  setWalker: (walker: ReviewWalker | undefined) => void;
   hasPendingEdit: boolean;
   ontologyPath?: string;
+  /** For reads the review makes outside the compare backend, such as the class search. */
+  accessToken?: string;
+  /** Select the first class flagged "Needs parent". */
+  goToNeedsParent: () => Promise<void>;
   /** Open the proposal that replaced the change the last decision was refused on. */
   openNewer: () => Promise<void>;
   replaceChange: (previousId: string, item: CompareItem) => void;
@@ -116,6 +123,21 @@ function navigationType(type: string | null) {
   return type?.includes("property") ? "property" : undefined;
 }
 
+/**
+ * The branch Exit moves the editor to, or `undefined` to stay put: the branch the
+ * reviewer was on before review when one is known, else the default branch when the
+ * editor sits on the draft under review.
+ */
+export function exitBranch({ prior, activeBranch, head, defaultBranch }: {
+  prior: string | undefined;
+  activeBranch: string | undefined;
+  head: string | undefined;
+  defaultBranch: string | undefined;
+}): string | undefined {
+  if (prior) return prior;
+  return head && activeBranch === head && defaultBranch && defaultBranch !== head ? defaultBranch : undefined;
+}
+
 export interface ReviewModeProviderProps {
   projectId: string;
   accessToken?: string;
@@ -137,6 +159,9 @@ export interface ReviewModeProviderProps {
   children: ReactNode;
 }
 
+/** Answers Previous and Next from a list the tab holds, in place of the API's tree walk. */
+export type ReviewWalker = (direction: "next" | "prev", after?: string) => CompareItem | null;
+
 export function ReviewModeProvider({
   projectId, accessToken, sessionStatus, userId, ontologyPath, userRole, activeBranch, onSwitchBranch, onNavigate, kind, actionsRef, children,
 }: ReviewModeProviderProps) {
@@ -153,6 +178,8 @@ export function ReviewModeProvider({
   const active = state.active;
   const [ownKind, setTreeKind] = useState<CompareTreeKind>();
   const treeKind = ownKind ?? kind;
+  const walker = useRef<ReviewWalker | undefined>(undefined);
+  const setWalker = useCallback((next: ReviewWalker | undefined) => { walker.current = next; }, []);
 
   const session = useReviewSession({
     projectId, backend, viewer: active ? viewer : null, base: state.base, head: state.head,
@@ -225,30 +252,36 @@ export function ReviewModeProvider({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, pairKey, state.change, patchUrl]);
 
+  // Exit goes back to the branch the reviewer came from. A copied review link opens straight on
+  // the draft, so there is no such branch; Exit then lands on the project's default branch
+  // instead of leaving the editor, with editing on, pointed at the draft.
+  const defaultBranch = useDefaultBranch();
   const leave = useCallback(() => {
     leaving.current = true;
     const next = clearReviewParams(new URLSearchParams(latest.current));
-    const prior = takePriorBranch(projectId);
-    if (prior) {
-      next.set("branch", prior);
-      onSwitchBranch(prior);
+    const target = exitBranch({ prior: takePriorBranch(projectId), activeBranch, head, defaultBranch });
+    if (target) {
+      next.set("branch", target);
+      onSwitchBranch(target);
     }
     setCurrent(undefined);
     setPendingEdit(undefined);
     replaceUrl(next);
     announce("Left review.");
-  }, [projectId, onSwitchBranch, replaceUrl, announce]);
+  }, [projectId, activeBranch, head, defaultBranch, onSwitchBranch, replaceUrl, announce]);
 
   const scope = describeFilters(state.filters);
   const hasFilters = REVIEW_FILTER_KEYS.some((key) => state.filters[key].length > 0);
 
   const move = useCallback(async (direction: "next" | "prev") => {
-    let found = await session.next(direction, state.change);
+    const own = walker.current;
+    const step = async (after?: string) => own ? { change: own(direction, after), path: [] } : session.next(direction, after);
+    let found = await step(state.change);
     if (!found) return;
     // A link or the stored resume point can name a change the draft no longer holds, and the
     // API answers an unknown anchor with nothing. Start from the edge rather than report the end.
     if (!found.change && state.change && current?.change_id !== state.change) {
-      found = await session.next(direction);
+      found = await step();
       if (!found) return;
     }
     if (!found.change) {
@@ -287,6 +320,17 @@ export function ReviewModeProvider({
     }
   }, [session, state.base, state.head, current, backend, patchUrl, onNavigate, announce]);
 
+  const { firstNeedsParent } = session;
+  const goToNeedsParent = useCallback(async () => {
+    const iri = await firstNeedsParent();
+    if (!iri) {
+      announce("No class needs a parent now.");
+      return;
+    }
+    onNavigate(iri);
+    announce("Showing the first class that needs a parent.");
+  }, [firstNeedsParent, onNavigate, announce]);
+
   const syncCurrent = useCallback((item: CompareItem) => {
     const id = new URLSearchParams(latest.current).get("change");
     if (id === item.change_id) setCurrent(item);
@@ -303,7 +347,10 @@ export function ReviewModeProvider({
       viewer,
       treeKind,
       setTreeKind,
+      setWalker,
       ontologyPath,
+      accessToken,
+      goToNeedsParent,
       hasPendingEdit: !!pendingEdit,
       syncCurrent,
       openNewer,
@@ -355,7 +402,7 @@ export function ReviewModeProvider({
     };
     // The pair is stable per `pairKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pairKey, blockedByDrafts, projectId, state, session, backend, viewer, treeKind, ontologyPath, pendingEdit, syncCurrent, openNewer, canReview, scope, hasFilters, current, focusRequest, guard, patchUrl, router, move, leave, announce]);
+  }, [pairKey, blockedByDrafts, projectId, state, session, backend, viewer, treeKind, ontologyPath, accessToken, goToNeedsParent, pendingEdit, syncCurrent, openNewer, canReview, scope, hasFilters, current, focusRequest, guard, patchUrl, router, move, leave, announce]);
 
   useEffect(() => {
     if (!actionsRef) return;
@@ -391,7 +438,7 @@ export function ReviewModeProvider({
   return (
     <ReviewModeContext.Provider value={value}>
       {children}
-      <Dialog open={!!held && !!pendingEdit && !session.confirmation} onOpenChange={(open) => { if (!open && !keeping) setHeld(undefined); }}>
+      <Dialog open={!!held && !!pendingEdit && !session.confirmation && !session.orphanPrompt} onOpenChange={(open) => { if (!open && !keeping) setHeld(undefined); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Keep your unsaved edit?</DialogTitle>

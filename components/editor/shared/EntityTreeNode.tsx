@@ -6,7 +6,7 @@ import { Check, ChevronRight, ChevronDown, Circle, CircleDashed, CircleX, Minus,
 import { Tooltip } from "@/components/ui/tooltip";
 import { ORIGIN_LABELS } from "@/components/changes/OriginBadge";
 import { useChangedEntity, useReviewRow } from "./ChangedEntitiesContext";
-import { ReviewAiMark, ReviewCount, ReviewStatusMark, reviewMoveText, reviewRowLabel } from "./reviewMarkers";
+import { ReviewAiMark, ReviewCount, ReviewNeedsParentMark, ReviewStatusMark, reviewMoveText, reviewRowLabel } from "./reviewMarkers";
 import { cn } from "@/lib/utils";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { TreeNodeContextMenu, type OnClassSuggest } from "@/components/editor/TreeNodeContextMenu";
@@ -270,7 +270,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
       onDoubleClick={handleDoubleClick}
       onPointerEnter={isOver && isDndEnabled ? () => onDragEnterNode?.(node.iri) : undefined}
       onPointerLeave={isDndEnabled && dragState?.isDragActive ? onDragLeaveNode : undefined}
-      aria-label={review ? reviewRowLabel(node.label, review, isBranch) : marker ? `${node.label}, ${changeLabel}` : undefined}
+      aria-label={review ? reviewRowLabel(node.label, review, isBranch, noun) : marker ? `${node.label}, ${changeLabel}` : undefined}
       data-review-ghost={review?.ghost || undefined}
       aria-selected={isSelected}
       aria-expanded={hasChildren ? node.isExpanded : undefined}
@@ -322,6 +322,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
       </span>
 
       {review?.ai && <ReviewAiMark />}
+      {!!review?.needsParent && <ReviewNeedsParentMark info={review} />}
 
       {reviewMenu && (
         <button
@@ -337,7 +338,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
         </button>
       )}
 
-      {review && <ReviewCount info={review} hasChildren={isBranch} />}
+      {review && <ReviewCount info={review} hasChildren={isBranch} noun={noun} />}
 
       {marker && !review && (
         <Tooltip content={changeLabel}>

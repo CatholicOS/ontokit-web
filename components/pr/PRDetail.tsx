@@ -21,7 +21,6 @@ import {
   XCircle,
   GitBranch,
   ArrowRight,
-  User,
   Clock,
   Check,
   X,
@@ -36,6 +35,8 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react";
+import { Byline } from "@/components/people/Byline";
+import { isSamePerson, personName } from "@/lib/people";
 
 type TabType = "conversation" | "commits" | "files";
 const GITHUB_SYNC_STALE_MS = 5 * 60 * 1000;
@@ -339,7 +340,7 @@ export function PRDetail({
     || Date.now() >= Date.parse(pr.github_sync_last_attempted_at) + GITHUB_SYNC_STALE_MS
   );
   const canRetryGitHub = !!accessToken && (
-    currentUserId === pr.author_id
+    isSamePerson(currentUserId, pr.author_id)
     || userRole === "owner"
     || userRole === "admin"
   );
@@ -366,10 +367,7 @@ export function PRDetail({
 
           {/* Meta info */}
           <div className="mt-2 flex flex-wrap items-center gap-4 text-sm text-slate-500">
-            <span className="flex items-center gap-1">
-              <User className="h-4 w-4" />
-              {pr.author?.name || pr.author_id}
-            </span>
+            <Byline name={personName(pr.author, pr.author_id)} iconClassName="h-4 w-4" />
             <span className="flex items-center gap-1">
               <Clock className="h-4 w-4" />
               {pr.status === "merged" && pr.merged_at
@@ -488,7 +486,7 @@ export function PRDetail({
             className={cn(
               "flex items-center gap-2 border-b-2 px-1 pb-2 text-sm font-medium",
               activeTab === "conversation"
-                ? "border-primary-600 text-primary-600"
+                ? "border-primary-600 text-primary-700 dark:border-primary-400 dark:text-primary-300"
                 : "border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
             )}
             onClick={() => setActiveTab("conversation")}
@@ -505,7 +503,7 @@ export function PRDetail({
             className={cn(
               "flex items-center gap-2 border-b-2 px-1 pb-2 text-sm font-medium",
               activeTab === "commits"
-                ? "border-primary-600 text-primary-600"
+                ? "border-primary-600 text-primary-700 dark:border-primary-400 dark:text-primary-300"
                 : "border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
             )}
             onClick={() => setActiveTab("commits")}
@@ -522,7 +520,7 @@ export function PRDetail({
             className={cn(
               "flex items-center gap-2 border-b-2 px-1 pb-2 text-sm font-medium",
               activeTab === "files"
-                ? "border-primary-600 text-primary-600"
+                ? "border-primary-600 text-primary-700 dark:border-primary-400 dark:text-primary-300"
                 : "border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
             )}
             onClick={() => setActiveTab("files")}
@@ -568,16 +566,18 @@ export function PRDetail({
                     </div>
                     <div className="flex-1">
                       <div className="flex items-center gap-2">
-                        <span className="font-medium">
-                          {review.reviewer?.name || review.reviewer_id}
-                        </span>
+                        {personName(review.reviewer, review.reviewer_id) && (
+                          <span className="font-medium">
+                            {personName(review.reviewer, review.reviewer_id)}
+                          </span>
+                        )}
                         <span
                           className={cn(
                             "text-sm",
                             review.status === "approved"
-                              ? "text-green-600"
+                              ? "text-green-700 dark:text-green-400"
                               : review.status === "changes_requested"
-                              ? "text-red-600"
+                              ? "text-red-700 dark:text-red-400"
                               : "text-slate-500"
                           )}
                         >
@@ -587,7 +587,7 @@ export function PRDetail({
                             ? "requested changes"
                             : "commented"}
                         </span>
-                        <span className="text-sm text-slate-400">
+                        <span className="text-sm text-slate-500 dark:text-slate-400">
                           {formatDate(review.created_at)}
                         </span>
                       </div>
@@ -665,15 +665,12 @@ export function PRDetail({
                       {commit.message.split("\n")[0]}
                     </p>
                     <div className="mt-1 flex flex-wrap items-center gap-3 text-sm text-slate-500">
-                      <span className="flex items-center gap-1">
-                        <User className="h-3 w-3" />
-                        {commit.author_name}
-                      </span>
+                      <Byline name={commit.author_name} />
                       <span className="flex items-center gap-1">
                         <Clock className="h-3 w-3" />
                         {formatDate(commit.timestamp)}
                       </span>
-                      <code className="rounded-sm bg-slate-100 px-1.5 py-0.5 font-mono text-xs dark:bg-slate-700">
+                      <code className="rounded-sm bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-700 dark:bg-slate-700 dark:text-slate-200">
                         {commit.short_hash}
                       </code>
                     </div>

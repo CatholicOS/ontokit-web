@@ -131,10 +131,14 @@ export function EntityHistoryTab({
                     {icon}
                   </span>
                   <div className="min-w-0 flex-1 text-xs text-slate-600 dark:text-slate-400">
-                    <span className="font-medium text-slate-800 dark:text-slate-200">
-                      {event.user_name || "Unknown"}
-                    </span>{" "}
-                    {label}
+                    {event.user_name && (
+                      <>
+                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                          {event.user_name}
+                        </span>{" "}
+                      </>
+                    )}
+                    {event.user_name ? label : label.charAt(0).toUpperCase() + label.slice(1)}
                     {event.changed_fields.length > 0 && (
                       <span className="text-slate-400 dark:text-slate-500">
                         {" "}

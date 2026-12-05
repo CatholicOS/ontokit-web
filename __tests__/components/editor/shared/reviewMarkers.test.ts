@@ -12,6 +12,10 @@ describe("review row words", () => {
     expect(reviewRowLabel("Payment", info({}), true)).toBe("Payment, no changes here; a class moved out of this branch");
   });
 
+  it("names a property in the property tree", () => {
+    expect(reviewRowLabel("has party", info({}), true, "property")).toBe("has party, no changes here; a property moved out of this branch");
+  });
+
   it("leaves the old place of a moved class to its own words", () => {
     const ghost = info({ status: "moved_from", ghost: true, movedTo: ["Contract"] });
     expect(reviewCountText(ghost, false)).toBe("");

@@ -11,6 +11,8 @@ import {
   useContributors,
 } from "@/lib/hooks/useProjectAnalytics";
 import { useProjectHomeHref } from "@/lib/hooks/useProjectHomeHref";
+import { WithheldNote } from "@/components/people/WithheldNote";
+import { peopleWithheld } from "@/lib/people";
 import { cn, getLocalName } from "@/lib/utils";
 
 export default function ProjectAnalyticsPage() {
@@ -218,6 +220,13 @@ export default function ProjectAnalyticsPage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            ) : !contributorsError && peopleWithheld(contributors?.length ?? 0, activity?.total_events) ? (
+              <div className="space-y-1 py-8 text-center">
+                <p className="text-sm font-medium text-slate-900 dark:text-white">
+                  {activity?.total_events} {activity?.total_events === 1 ? "edit" : "edits"} in the last 30 days
+                </p>
+                <WithheldNote className="justify-center" />
               </div>
             ) : contributorsError ? (
               <p className="py-8 text-center text-sm text-red-500">

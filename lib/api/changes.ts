@@ -11,7 +11,8 @@ const MAX_FILTER_LENGTH = 255;
 const MAX_CURSOR_LENGTH = 4096;
 
 interface ChangeAuthor {
-  user_id: string;
+  /** Null for redacted readers (signed out, or not a project member). */
+  user_id: string | null;
   user_name: string | null;
 }
 
@@ -21,8 +22,9 @@ export interface FieldChange {
   after: string[] | boolean | null;
 }
 
-export interface OriginChangeEvent extends Omit<ChangeEvent, "user_id" | "user_name" | "commit_hash" | "old_values" | "new_values"> {
-  /** Null for readers who are not project members: the API withholds authorship. */
+export interface OriginChangeEvent
+  extends Omit<ChangeEvent, "user_id" | "user_name" | "commit_hash" | "old_values" | "new_values"> {
+  /** Null for redacted readers (signed out, or not a project member). */
   user_id: string | null;
   user_name: string | null;
   commit_hash: string | null;

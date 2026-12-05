@@ -527,4 +527,35 @@ describe("formatSyncTime", () => {
 
     expect(screen.getByText("Last synced 3d ago")).toBeDefined();
   });
+
+  describe("locked during review", () => {
+    it("stays focusable, names the reason, and opens no menu", async () => {
+      const user = userEvent.setup();
+      render(<BranchSelector canCreateBranch lockedReason="Exit review to switch branches" />);
+      const trigger = screen.getByRole("button", { name: /main/ });
+      expect(trigger.getAttribute("aria-disabled")).toBe("true");
+      expect(trigger.hasAttribute("disabled")).toBe(false);
+      expect(trigger.getAttribute("title")).toBe("Exit review to switch branches");
+      expect(document.getElementById(trigger.getAttribute("aria-describedby")!)?.textContent).toBe("Exit review to switch branches");
+      await user.click(trigger);
+      expect(screen.queryByText("feature/test")).toBeNull();
+      expect(mockSwitchBranch).not.toHaveBeenCalled();
+    });
+
+    it("closes a menu that was open when the lock arrived, and opens again once it lifts", async () => {
+      const user = userEvent.setup();
+      const { rerender } = render(<BranchSelector canCreateBranch />);
+      await user.click(screen.getByRole("button", { name: /main/ }));
+      expect(screen.getByText("feature/test")).toBeTruthy();
+      rerender(<BranchSelector canCreateBranch lockedReason="Exit review to switch branches" />);
+      expect(screen.queryByText("feature/test")).toBeNull();
+      rerender(<BranchSelector canCreateBranch />);
+      expect(screen.getByRole("button", { name: /main/ }).hasAttribute("aria-disabled")).toBe(false);
+    });
+
+    it("still follows the branch review asks for, without saving it as the member's preference", async () => {
+      render(<BranchSelector lockedReason="Exit review to switch branches" requestedBranch="feature/test" />);
+      await waitFor(() => expect(mockSwitchBranch).toHaveBeenCalledWith("feature/test", { persist: false }));
+    });
+  });
 });

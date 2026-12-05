@@ -272,7 +272,7 @@ describe("EntityHistoryTab", () => {
     expect(screen.getByText(date.toLocaleDateString())).toBeDefined();
   });
 
-  it("shows 'Unknown' when user_name is missing", async () => {
+  it("omits the editor and capitalizes the action when user_name is withheld", async () => {
     mockUseEntityHistory.mockReturnValue({
       data: {
         events: [
@@ -293,7 +293,8 @@ describe("EntityHistoryTab", () => {
       <EntityHistoryTab projectId="p1" entityIri="http://example.org/A" />
     );
     await userEvent.click(screen.getByText("History (1)"));
-    expect(screen.getByText("Unknown")).toBeDefined();
+    expect(screen.queryByText("Unknown")).toBeNull();
+    expect(screen.getByText(/^Updated/)).toBeDefined();
   });
 
   it("collapses events when clicking toggle again", async () => {

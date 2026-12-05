@@ -6,6 +6,7 @@ import { pullRequestsApi, type Comment } from "@/lib/api/pullRequests";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Reply, Edit, Trash2, User, CornerDownRight } from "lucide-react";
+import { isSamePerson, personName } from "@/lib/people";
 
 interface PRCommentThreadProps {
   projectId: string;
@@ -111,7 +112,7 @@ export function PRCommentThread({
   };
 
   const renderComment = (comment: Comment, isReply = false) => {
-    const isOwn = comment.author_id === currentUserId;
+    const isOwn = isSamePerson(comment.author_id, currentUserId);
     const isEditing = editingId === comment.id;
 
     return (
@@ -127,13 +128,15 @@ export function PRCommentThread({
           <div className="mb-2 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <div className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-200 dark:bg-slate-700">
-                <User className="h-4 w-4 text-slate-500" />
+                <User aria-hidden="true" className="h-4 w-4 text-slate-500" />
               </div>
               <div>
-                <span className="font-medium text-slate-900 dark:text-slate-100">
-                  {comment.author?.name || comment.author_id}
-                </span>
-                <span className="ml-2 text-sm text-slate-500">
+                {personName(comment.author, comment.author_id) && (
+                  <span className="mr-2 font-medium text-slate-900 dark:text-slate-100">
+                    {personName(comment.author, comment.author_id)}
+                  </span>
+                )}
+                <span className="text-sm text-slate-500">
                   {formatDate(comment.created_at)}
                 </span>
                 {comment.updated_at && comment.updated_at !== comment.created_at && (

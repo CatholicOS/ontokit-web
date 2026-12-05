@@ -2,8 +2,9 @@
 
 import { memo } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { CornerDownRight, ExternalLink, Expand, Minus, PenLine, Plus } from "lucide-react";
+import { CornerDownRight, ExternalLink, Expand, Minus, PenLine, Plus, Unlink } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { OUTSIDE_FILTERS, filterWords, isOutsideFilters } from "@/lib/graph/filterWords";
 import type { LineageRole } from "@/lib/graph/lineage";
 import type { GraphChange, GraphNodeReview, GraphNodeType } from "@/lib/graph/types";
 
@@ -76,8 +77,41 @@ export const NODE_CHANGE_STYLES: Record<GraphChange, { word: string; icon: typeo
   },
 };
 
+/**
+ * Review filters are on and match none of a class's changes: the card keeps its
+ * border pattern, glyph, and word, and gives up its hue. Slate-500 borders hold
+ * 3:1 against the canvas in both themes; the words on the card say "outside filters".
+ */
+export const NODE_OUTSIDE_FILTER_STYLES: Record<GraphChange, { card: string; focus: string }> = {
+  added: {
+    card: "border-2 border-slate-500 bg-slate-100 shadow-none dark:border-slate-500 dark:bg-slate-800/60",
+    focus: "ring-slate-300 dark:ring-slate-500/60",
+  },
+  removed: {
+    card: "border-2 border-dashed border-slate-500 bg-slate-100 shadow-none dark:border-slate-500 dark:bg-slate-800/60",
+    focus: "border-2 border-dashed border-white ring-slate-300 dark:border-white dark:ring-slate-500/60",
+  },
+  changed: {
+    card: "border border-slate-300 border-l-[6px] border-l-slate-500 bg-slate-100 shadow-none dark:border-slate-600 dark:border-l-slate-500 dark:bg-slate-800/60",
+    focus: "ring-slate-300 dark:ring-slate-500/60",
+  },
+  moved: {
+    card: "border-2 border-double border-slate-500 bg-slate-100 shadow-none dark:border-slate-500 dark:bg-slate-800/60",
+    focus: "ring-slate-300 dark:ring-slate-500/60",
+  },
+};
+
+/** The count beside a card's change word; with review filters on it counts only the changes they match. */
+export function reviewCountWords(review: GraphNodeReview): string {
+  if (isOutsideFilters(review)) return OUTSIDE_FILTERS;
+  const undecided = review.matching?.undecided ?? review.undecided;
+  if (undecided > 0) return `${undecided} to decide`;
+  return review.undecided === 0 ? "all decided" : "0 to decide";
+}
+
 /** "added, 5 changes undecided" — the words a marker stands for. */
-export function reviewWords({ change, total, undecided }: GraphNodeReview): string {
+export function reviewWords({ change, total, undecided, needsParent }: GraphNodeReview): string {
+  if (needsParent) return `${reviewWords({ change, total, undecided })}, needs parent`;
   const left = undecided === 0
     ? (total === 1 ? "1 change decided" : `all ${total} changes decided`)
     : total === 1 ? "1 change undecided" : `${undecided} of ${total} changes undecided`;
@@ -102,6 +136,9 @@ export const OntologyNode = memo(function OntologyNode({
   const { label, nodeType, role, deprecated, childCount, isExpanded, review, onNavigate, onExpandNode } = data;
   const mark = review && NODE_CHANGE_STYLES[review.change];
   const MarkIcon = mark?.icon;
+  const outside = isOutsideFilters(review);
+  const dimmed = outside && review ? NODE_OUTSIDE_FILTER_STYLES[review.change] : undefined;
+  const filtered = filterWords(review);
 
   const isFocus = nodeType === "focus";
   const isWebLink = nodeType === "external" && /^https?:\/\//i.test(id);
@@ -147,18 +184,19 @@ export const OntologyNode = memo(function OntologyNode({
         "focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary-500 dark:focus-visible:outline-primary-300",
         nodeStyles[nodeType],
         role === "sibling" && nodeType === "class" && "bg-slate-50 dark:bg-slate-800/70",
-        mark && (isFocus ? mark.focus : mark.card),
+        mark && (isFocus ? (dimmed ?? mark).focus : (dimmed ?? mark).card),
       )}
       data-change={review?.change}
+      data-filtered={outside ? "out" : filtered ? "partly" : undefined}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onKeyDown={handleKeyDown}
       // A plain card takes its name from its own text, label then child count, so the two cannot drift
-      // apart (WCAG 2.5.3). Review marks and the expand and new-tab hints need words the card does not show.
+      // apart (WCAG 2.5.3). Review marks, filter notes, and the expand and new-tab hints need words the card does not show.
       aria-label={review || nodeType === "unexplored" || isWebLink
-        ? `${label}${showChildCount ? ` ${childCount} ${childCount === 1 ? "child" : "children"}` : ""}${review ? `, ${reviewWords(review)}` : ""}${nodeType === "unexplored" ? " (click to expand)" : isWebLink ? " (opens in a new tab)" : ""}`
+        ? `${label}${showChildCount ? ` ${childCount} ${childCount === 1 ? "child" : "children"}` : ""}${review ? `, ${reviewWords(review)}` : ""}${filtered ? `, ${filtered}` : ""}${nodeType === "unexplored" ? " (click to expand)" : isWebLink ? " (opens in a new tab)" : ""}`
         : undefined}
-      title={nodeType === "external" ? id : label}
+      title={nodeType === "external" ? id : filtered ? `${label}: ${filtered}` : label}
     >
       <Handle type="target" position={Position.Bottom} className="h-px! w-px! border-0! opacity-0!" />
 
@@ -182,6 +220,7 @@ export const OntologyNode = memo(function OntologyNode({
             showChildCount || review ? "truncate" : "line-clamp-2",
             deprecated && "line-through opacity-70",
             review?.change === "removed" && "line-through decoration-rose-500/80",
+            outside && !isFocus && "text-slate-600 decoration-slate-500/80 dark:text-slate-300",
             nodeType === "external" && "text-slate-700 dark:text-slate-300",
           )}
         >
@@ -208,12 +247,18 @@ export const OntologyNode = memo(function OntologyNode({
       )}
 
       {mark && MarkIcon && review && (
-        <span className={cn("mt-1 flex items-center gap-1 text-[12px] font-medium leading-none", isFocus ? "text-white" : mark.line)}>
+        <span className={cn("mt-1 flex items-center gap-1 text-[12px] font-medium leading-none", isFocus ? "text-white" : outside ? "text-slate-600 dark:text-slate-400" : mark.line)}>
           <MarkIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           {mark.word}
           <span className={cn("font-normal", isFocus ? "text-primary-100" : "text-slate-600 dark:text-slate-300")}>
-            {review.undecided === 0 ? "all decided" : `${review.undecided} to decide`}
+            {reviewCountWords(review)}
           </span>
+        </span>
+      )}
+      {review?.needsParent && (
+        <span data-testid="graph-needs-parent" className={cn("mt-1 flex items-center gap-1 text-[12px] font-medium leading-none", isFocus ? "text-white" : "text-amber-800 dark:text-amber-300")}>
+          <Unlink aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          Needs parent
         </span>
       )}
       <Handle type="source" position={Position.Top} className="h-px! w-px! border-0! opacity-0!" />

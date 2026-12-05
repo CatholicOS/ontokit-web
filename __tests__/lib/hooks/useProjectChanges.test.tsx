@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { changesApi, type ProjectChangesResponse } from "@/lib/api/changes";
+import { ApiError } from "@/lib/api/client";
 import { useChangedEntities, useProjectChanges } from "@/lib/hooks/useProjectChanges";
 
 vi.mock("@/lib/api/changes", () => ({
@@ -50,6 +51,17 @@ describe("project change hooks", () => {
     expect(list).toHaveBeenNthCalledWith(3, "project-1", undefined, {
       days: 30, origin: ["ai"], cursor: undefined,
     });
+  });
+
+  it("does not retry a 403: a reader who may not filter by author learns so at once", async () => {
+    const list = vi.mocked(changesApi.list);
+    list.mockRejectedValue(new ApiError(403, "Forbidden", "Forbidden"));
+    // The app's client retries three times by default.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: 3, retryDelay: 1 } } });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const { result } = renderHook(() => useProjectChanges("project-1", undefined, { days: 7, author: ["someone"] }), { wrapper });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(list).toHaveBeenCalledTimes(1);
   });
 
   it("loads the changed-entity markers for the requested branch and origins", async () => {

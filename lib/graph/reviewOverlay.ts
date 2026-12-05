@@ -3,10 +3,15 @@ import { unitCounts } from "@/lib/compare/decisionUnits";
 import { shortIri } from "@/lib/compare/format";
 import type { GraphData, GraphNodeReview, OntologyGraphEdge, OntologyGraphNode } from "./types";
 
+export { OUTSIDE_FILTERS, filterWords, isOutsideFilters } from "./filterWords";
+
 const SEE_ALSO = "http://www.w3.org/2000/01/rdf-schema#seeAlso";
 
-/** What the draft does to each entity the items name, and how much of it still waits for a decision. */
-export function reviewStatuses(items: CompareItem[]): Map<string, GraphNodeReview> {
+/**
+ * What the draft does to each entity the items name, and how much of it still waits for a decision.
+ * `matching` holds the IDs of the changes the review filters match; leave it out when no filter is on.
+ */
+export function reviewStatuses(items: CompareItem[], matching?: ReadonlySet<string> | null): Map<string, GraphNodeReview> {
   const byEntity = new Map<string, CompareItem[]>();
   for (const item of items) {
     const group = byEntity.get(item.entity.iri);
@@ -24,9 +29,17 @@ export function reviewStatuses(items: CompareItem[]): Map<string, GraphNodeRevie
       // A move's parent changes are one decision, the same rule the tree and the review bar count by.
       total: unitCounts(group).total,
       undecided: unitCounts(group).undecided,
+      ...(group.some((item) => item.needs_parent) ? { needsParent: true } : {}),
+      ...(matching ? { matching: matchingCounts(group, matching) } : {}),
     });
   }
   return statuses;
+}
+
+/** The same decision count, over the changes the filters match. */
+function matchingCounts(group: CompareItem[], matching: ReadonlySet<string>) {
+  const { total, undecided } = unitCounts(group.filter(({ change_id }) => matching.has(change_id)));
+  return { total, undecided };
 }
 
 /** A link's identity, whichever side it came from. A named relation matches by its ends alone. */
@@ -53,20 +66,36 @@ function linkOf(item: CompareItem): (Pick<OntologyGraphEdge, "edgeType" | "sourc
  * Links and classes only the base holds come back as removed ghosts, so a
  * removed child stays on the canvas. Returns plain `GraphData`, so the view
  * and layout steps run on it unchanged.
+ *
+ * `matching` names the changes the review filters match. The graph still draws
+ * every change; a class or link whose changes all fall outside the filters is
+ * flagged so the canvas can dim it. Leave it out when no filter is on.
  */
-export function applyReviewOverlay({ head, base, items, focusId }: {
+export function applyReviewOverlay({ head, base, items, focusId, matching }: {
   head: GraphData | null;
   base: GraphData | null;
   items: CompareItem[];
   focusId: string;
+  matching?: ReadonlySet<string> | null;
 }): GraphData | null {
   const primary = head ?? base;
   if (!primary) return null;
-  const statuses = reviewStatuses(items);
+  const statuses = reviewStatuses(items, matching);
   const nodes = new Map<string, OntologyGraphNode>(primary.nodes.map((node) => [node.id, node]));
   const edges = new Map<string, OntologyGraphEdge>(primary.edges.map((edge) => [linkKey(edge), edge]));
   const itemLinks = items.flatMap((item) => linkOf(item) ?? []);
   const changeOf = new Map(itemLinks.map((link) => [linkKey(link), link.change]));
+  // A link is inside the filters when any change behind it matches. A link no change
+  // names (the two graphs alone show it) stays undimmed: nothing says the filters exclude it.
+  const linkMatches = new Map<string, boolean>();
+  if (matching) {
+    for (const item of items) {
+      const link = linkOf(item);
+      if (!link) continue;
+      const key = linkKey(link);
+      linkMatches.set(key, (linkMatches.get(key) ?? false) || matching.has(item.change_id));
+    }
+  }
 
   const ghostNode = (id: string, from?: OntologyGraphNode) => {
     if (nodes.has(id)) return;
@@ -122,6 +151,7 @@ export function applyReviewOverlay({ head, base, items, focusId }: {
       const review = statuses.get(node.id);
       return review ? { ...node, review } : node;
     }),
-    edges: [...edges.values()],
+    edges: [...edges.entries()].map(([key, edge]) =>
+      (edge.change && linkMatches.get(key) === false ? { ...edge, outsideFilters: true } : edge)),
   };
 }

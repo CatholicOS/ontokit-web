@@ -16,6 +16,7 @@ import { BulkExpansionReview } from "@/components/editor/suggestions/BulkExpansi
 import { ClassTree } from "@/components/editor/ClassTree";
 import { ClassDetailPanel, type TreeNodeFallback, type ClassSuggestionIntent } from "@/components/editor/ClassDetailPanel";
 import { EntityTabBar, type EntityTab } from "@/components/editor/standard/EntityTabBar";
+import { graphOffClassesMessage } from "@/lib/compare/format";
 import { PropertyTree } from "@/components/editor/standard/PropertyTree";
 import { IndividualList } from "@/components/editor/standard/IndividualList";
 import { PropertyDetailPanel } from "@/components/editor/PropertyDetailPanel";
@@ -429,6 +430,10 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
       : activeTab === "properties" ? selectedPropertyIri
         : selectedIndividualIri;
   const mobileKey = mobileSelectionKey(activeTab, activeSelectionIri);
+  const graphOffClasses = !!reviewView && activeTab !== "classes";
+  const activeSelectionLabel = !activeSelectionIri ? undefined
+    : activeTab !== "classes" ? treeLabelHints.get(activeSelectionIri) ?? getLocalName(activeSelectionIri)
+    : (selectedNodeFallback?.iri === activeSelectionIri ? selectedNodeFallback.label : treeLabelHints.get(activeSelectionIri)) ?? getLocalName(activeSelectionIri);
   const mobilePane = resolveMobilePane({
     selectedIri: activeSelectionIri,
     showGraph,
@@ -814,7 +819,10 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
             )}
             <div className="min-h-0 flex-1">
               <OntologyGraph
-                focusIri={selectedIri}
+                // The graph draws the class hierarchy. A property or an individual under review
+                // gets a plain statement of that, not another class's graph beside its changes.
+                focusIri={graphOffClasses ? null : selectedIri}
+                emptyState={graphOffClasses ? graphOffClassesMessage(activeTab === "properties" ? "property" : "individual", activeSelectionIri ? activeSelectionLabel : undefined) : undefined}
                 projectId={projectId}
                 accessToken={accessToken}
                 branch={activeBranch}
@@ -828,8 +836,8 @@ export function StandardEditorLayout(props: StandardEditorLayoutProps) {
         {(!showGraph || reviewView) && (
         <ReviewGraphDetail
           docked={showGraph}
-          iri={activeTab === "classes" ? selectedIri : null}
-          label={selectedIri ? (selectedNodeFallback?.iri === selectedIri ? selectedNodeFallback.label : treeLabelHints.get(selectedIri)) ?? getLocalName(selectedIri) : undefined}
+          iri={activeTab === "classes" ? selectedIri : graphOffClasses ? activeSelectionIri : null}
+          label={activeSelectionLabel}
         >
         {activeTab === "classes" ? (
           <ClassDetailPanel

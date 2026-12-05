@@ -42,14 +42,19 @@ const EVENT_LABELS: Record<ChangeEventType, string> = {
   deprecate: "Deprecated",
 };
 
-export function changeAuthorLabel({ user_id, user_name }: { user_id: string | null; user_name: string | null }) {
-  return user_id === "system" ? "System" : user_name || user_id || "Unknown author";
-}
-
-/** Null when the API withheld authorship, so the row omits the author instead of guessing. */
-function eventAuthorLabel(event: EntityChange["events"][number]) {
-  if (event.user_id == null && !event.user_name) return null;
-  return `${event.origin === "system" && event.user_id !== "system" ? "Run by " : ""}${changeAuthorLabel(event)}`;
+/**
+ * Names who made a change, or returns null when the API withheld the identity
+ * (redacted readers see null `user_id` and `user_name`), so callers omit the fragment.
+ */
+export function changeAuthorLabel({
+  user_id,
+  user_name,
+}: {
+  user_id: string | null;
+  user_name?: string | null;
+}): string | null {
+  if (user_id === "system") return "System";
+  return user_name || user_id || null;
 }
 
 function ChangeTime({ timestamp, referenceTime }: { timestamp: string; referenceTime: number }) {
@@ -151,7 +156,10 @@ export function ChangeRow({
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const label = item.label || getLocalName(item.entity_iri);
-  const authorNames = item.authors.map(changeAuthorLabel).join(", ");
+  const authorNames = item.authors
+    .map(changeAuthorLabel)
+    .filter((name): name is string => Boolean(name))
+    .join(", ");
   const attribution = item.origins.includes("system")
     ? item.origins.length === 1 ? `Run by ${authorNames}` : `Participants: ${authorNames}`
     : authorNames;
@@ -236,13 +244,17 @@ export function ChangeRow({
               )}
               <ul className="space-y-2">
                 {item.events.map((event) => {
-                  const author = eventAuthorLabel(event);
+                  const eventAuthor = changeAuthorLabel(event);
                   return (
                   <li key={event.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
                     <span className="font-medium text-slate-800 dark:text-slate-200">
                       {EVENT_LABELS[event.event_type] || event.event_type}
                     </span>
-                    {author && <span className="wrap-break-word">{author}</span>}
+                    {eventAuthor && (
+                      <span className="wrap-break-word">
+                        {event.origin === "system" && event.user_id !== "system" ? "Run by " : ""}{eventAuthor}
+                      </span>
+                    )}
                     <ChangeTime timestamp={event.created_at} referenceTime={referenceTime} />
                     <OriginBadge origin={event.origin} />
                     {event.origin_model && <span className="wrap-break-word">{event.origin_model}</span>}

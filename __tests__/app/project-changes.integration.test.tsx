@@ -764,6 +764,61 @@ describe("project Changes page", () => {
     expect(navigation.search).toBe("");
   });
 
+  it("hides the Author filter when the feed withholds author identities", async () => {
+    respond = () => json({
+      ...changes,
+      summary: { ...changes.summary, authors: [] },
+      items: changes.items.map((item) => ({
+        ...item,
+        authors: [],
+        events: item.events.map((event) => ({ ...event, user_id: null, user_name: null })),
+      })),
+    });
+    const { container } = render(page());
+
+    expect(await screen.findByRole("link", { name: "Lease" })).toBeDefined();
+    expect(screen.getByRole("region", { name: "Filters" })).toBeDefined();
+    expect(screen.queryByRole("group", { name: "Author" })).toBeNull();
+    expect(container.textContent).not.toMatch(/undefined|null|Unknown author/);
+    expect(screen.queryByText("Only project members can filter changes by author.")).toBeNull();
+  });
+
+  it("explains a forbidden author filter and offers the unfiltered feed", async () => {
+    navigation.search = "?author=reviewer";
+    respond = (params) => params.has("author") ? json({ detail: "Forbidden" }, 403) : json(changes);
+    const { rerender } = render(page());
+
+    const results = await screen.findByRole("region", { name: "Changed entities" });
+    expect(await within(results).findByText("Only project members can filter changes by author.")).toBeDefined();
+    expect(within(results).getByRole("status").textContent).toBe("Only project members can filter changes by author.");
+    expect(screen.queryByText("Failed to load changes")).toBeNull();
+    expect(within(results).queryByRole("button", { name: "Retry" })).toBeNull();
+
+    fireEvent.click(within(results).getByRole("button", { name: "Clear author filter" }));
+    expect(navigation.search).toBe("");
+    rerender(page());
+    expect(await screen.findByRole("link", { name: "Lease" })).toBeDefined();
+    expect(screen.queryByText("Only project members can filter changes by author.")).toBeNull();
+  });
+
+  it("explains an author link a redacted reader cannot apply and keeps the feed", async () => {
+    navigation.search = "?author=reviewer&origin=human";
+    respond = (params) => params.has("author")
+      ? json({ detail: "Forbidden" }, 403)
+      : json({ ...changes, summary: { ...changes.summary, authors: [] } });
+    const { rerender } = render(page());
+
+    expect(await screen.findByRole("link", { name: "Lease" })).toBeDefined();
+    expect(await screen.findByText("Only project members can filter changes by author.")).toBeDefined();
+    expect(requests.every((params) => !params.has("author"))).toBe(true);
+    expect(screen.queryByRole("group", { name: "Author" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear author filter" }));
+    expect(navigation.search).toBe("?origin=human");
+    rerender(page());
+    expect(screen.queryByText("Only project members can filter changes by author.")).toBeNull();
+  });
+
   it("applies at most 50 authors from a link and says so", async () => {
     const ids = Array.from({ length: 60 }, (_, index) => `member-${index}`);
     navigation.search = `?${ids.map((id) => `author=${id}`).join("&")}`;
