@@ -39,7 +39,7 @@ API's `orphan_policy` contract (`reject_descendants`, `reparent`,
 
 ## Remaining
 
-1. A reparent that overturns accepted marks sends `overwrite: true` with no
+1. A "Reject children too" that overturns accepted marks sends `overwrite: true` with no
    expected count, as the API defines it; an acceptance landing between the
    re-shown dialog and the confirm is overturned without a second question.
 2. The remembered choice lasts for the page session only.
