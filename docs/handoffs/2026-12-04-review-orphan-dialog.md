@@ -22,10 +22,20 @@ API's `orphan_policy` contract (`reject_descendants`, `reparent`,
 
 ## Remaining
 
-1. Unit tests for the optional `cascade` / `overwrite` fields.
-2. Dark-scheme screenshots; real-API pass for `reject_descendants` and `reparent`.
-3. Gates: lint, type-check, vitest, compare Playwright config, gitleaks.
-4. Merge `drain/1120-integration`, push, open the pull request. Do not merge it.
+1. Review and merge the pull request into `drain/1120-integration` (the
+   orchestrator runs a separate review first).
+2. The `test` job in Actions failed twice on the pull request. Its JUnit
+   reporter hides the failing test name. Locally the plain unit run passes;
+   under coverage load, one existing focus test in
+   `__tests__/app/editor-actions.integration.test.tsx` fails and passes alone.
+3. When the API's cascade contract lands, confirm what `cascade.changes` counts.
+
+## Real-API check
+
+`ui-tests/review-orphans-real-api.spec.ts` runs in
+`playwright.review-mode.config.ts` against the ontokit-api smoke server. Seed
+three projects with the API's `scripts/seed_compare_review_smoke.py` and pass
+their ids in `REVIEW_ORPHAN_PROJECT_IDS`; without them the tests skip.
 
 ## Known simplifications
 
