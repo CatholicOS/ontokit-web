@@ -84,8 +84,8 @@ async function openEveryBranch(page: Page) {
 }
 
 async function openClass(page: Page, name: string) {
-  // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- name is a class label written in this spec, never input
-  await tree(page).getByRole("treeitem", { name: new RegExp(`^${name},`) }).first().click();
+  // The row's accessible name is its aria-label: the class label, then its marks and counts.
+  await tree(page).locator(`[role="treeitem"][aria-label^="${name},"]`).first().click();
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
 }
 

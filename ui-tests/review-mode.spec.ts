@@ -248,8 +248,8 @@ test("reviews in the detail pane: changes sit in the entity's own sections", asy
   }, { timeout: 30_000 }).toBe(0);
   const open = async (name: string) => {
     if (phone && !(await tree.isVisible())) await page.getByRole("button", { name: "Classes", exact: true }).click();
-    // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- name is a class label written in this spec, never input
-    await tree.getByRole("treeitem", { name: new RegExp(`^${name},`) }).first().click();
+    // The row's accessible name is its aria-label: the class label, then its marks and counts.
+    await tree.locator(`[role="treeitem"][aria-label^="${name},"]`).first().click();
     await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
   };
   const change = (name: RegExp) => page.getByRole("group", { name });
@@ -501,7 +501,8 @@ test.describe("owner decisions of 2026-12-04", () => {
     const bar = page.getByRole("region", { name: "Review" });
     await expect(bar.getByTestId("review-progress")).toContainText("0 of 46 decided");
     const phone = testInfo.project.name === "phone";
-    const selector = page.getByRole("button", { name: new RegExp(`^${HEAD.replace(/[/.]/g, "\\$&")}`) });
+    // The branch selector is the button whose branch label reads the draft's name in full.
+    const selector = page.getByRole("button").filter({ has: page.getByText(HEAD, { exact: true }) });
     if (!phone) {
       // In review the selector shows the draft and will not switch; it says why.
       await expect(selector).toHaveAttribute("aria-disabled", "true");
