@@ -50,6 +50,15 @@ detail, compatibility matrix, and rollout lives in
   under…"), or leave them undecided ("Decide later").
 - **Rollout order:** back up, migrate at low traffic, deploy the API, then
   deploy the web. Roll back by redeploying the previous images.
+- **Pull request text for outsiders (5 December):** on public projects, pull
+  request review and comment text stays visible to readers outside the
+  project, with the names withheld. This is intended: the text gives people
+  and agents the context of a change.
+- **User search (5 December):** only a project's owner, admins, or a
+  superadmin may search people to add. Resolved by API pull request 103 and
+  web pull request 106: the web sends `project_id`, the API answers anyone
+  else with 403, and the add-member field then says "Only project admins can
+  search for people to add."
 
 ## Evidence on the release head
 
@@ -100,10 +109,6 @@ The required GitHub checks on pull request 101 (`build`, `lint`, `test`,
 - **Phone graph:** the editor's header rows leave the graph canvas about a
   third of a phone screen. The earlier note that phone cards clip is not
   borne out by the specs; the cramped canvas is the documented gap.
-- **Pull request text for outsiders:** a reader outside the project still
-  sees pull request review and comment bodies, with the names withheld. This
-  run saw it on the real API. If "no reviewer comments" should cover pull
-  request conversations too, the API must withhold the bodies.
 
 ## Not proven
 
