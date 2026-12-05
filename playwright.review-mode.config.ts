@@ -15,7 +15,7 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(api)) {
 // that docs/handoffs/2026-12-04-review-mode-real-api-u12.md describes.
 export default defineConfig({
   testDir: "./ui-tests",
-  testMatch: ["review-mode-real-api.spec.ts"],
+  testMatch: ["review-mode-real-api.spec.ts", "review-mode-real-api-properties.spec.ts", "review-mode-real-api-graph-filters.spec.ts"],
   outputDir: "test-results/review-mode",
   globalSetup: "./ui-tests/real-api/global-setup.ts",
   forbidOnly: true,

@@ -47,7 +47,7 @@ export function reviewMoveText(info: ReviewRowInfo) {
 const changes = (count: number) => `${count.toLocaleString("en-US")} ${count === 1 ? "change" : "changes"}`;
 
 /** What the count column says about a row, in words. */
-export function reviewCountText(info: ReviewRowInfo, hasChildren: boolean) {
+export function reviewCountText(info: ReviewRowInfo, hasChildren: boolean, noun: PassageNoun = "class") {
   const { accepted = 0, rejected = 0 } = info;
   const split = accepted + rejected > 0 ? `: ${accepted.toLocaleString("en-US")} accepted, ${rejected.toLocaleString("en-US")} rejected` : "";
   const where = hasChildren ? " in this branch" : "";
@@ -56,20 +56,23 @@ export function reviewCountText(info: ReviewRowInfo, hasChildren: boolean) {
   // The old place of a moved class carries no changes of its own; its row already says where the class went.
   if (info.status === "moved_from") return "";
   // A branch with nothing to decide is open only because a class moved out of it.
-  return hasChildren ? PASSAGE : "Decided";
+  return hasChildren ? passageText(noun) : "Decided";
 }
 
+export type PassageNoun = "class" | "property";
+
 /** Why a branch with no changes of its own is in the review tree. */
-export const PASSAGE = "No changes here; a class moved out of this branch";
+export const passageText = (noun: PassageNoun = "class") => `No changes here; a ${noun} moved out of this branch`;
+export const PASSAGE = passageText();
 
 /** The row's full accessible name: every mark and count a sighted reviewer sees. */
-export function reviewRowLabel(label: string, info: ReviewRowInfo, hasChildren: boolean) {
+export function reviewRowLabel(label: string, info: ReviewRowInfo, hasChildren: boolean, noun: PassageNoun = "class") {
   const status = info.status === "unchanged" ? null
     : info.status === "moved" ? reviewMoveText(info) || "moved here"
     : info.status === "moved_from" ? `no longer here, ${reviewMoveText(info) || "moved away"}`
     : info.status === "removed" ? "removed in this draft"
     : MARKERS[info.status].label.toLowerCase();
-  return [label, status, info.ai && "AI proposal", reviewCountText(info, hasChildren).toLowerCase()].filter(Boolean).join(", ");
+  return [label, status, info.ai && "AI proposal", reviewCountText(info, hasChildren, noun).toLowerCase()].filter(Boolean).join(", ");
 }
 
 /** The status glyph, drawn before the label. Unchanged ancestors draw nothing. */
@@ -91,10 +94,10 @@ export function ReviewAiMark() {
  * The count column. A solid pill means this row itself has undecided changes;
  * an outlined pill means they sit further down; a check means nothing is left.
  */
-export function ReviewCount({ info, hasChildren }: { info: ReviewRowInfo; hasChildren: boolean }) {
-  const text = reviewCountText(info, hasChildren);
+export function ReviewCount({ info, hasChildren, noun = "class" }: { info: ReviewRowInfo; hasChildren: boolean; noun?: PassageNoun }) {
+  const text = reviewCountText(info, hasChildren, noun);
   if (!text) return null;
-  if (text === PASSAGE) {
+  if (text === passageText(noun)) {
     // The ghost's dashed box, empty: this row holds only the old place of a moved class.
     return (
       <span role="img" aria-label={text} title={text} data-testid="review-row-passage" className="flex h-5 min-w-6 shrink-0 items-center justify-center">
