@@ -329,4 +329,20 @@ describe("useReviewSession: classes left without a parent", () => {
     // The move decides the class and its link only; its label waits for the reviewer.
     expect(pick(after, "Commercial sublease", "label_added").decision ?? null).toBeNull();
   });
+
+  it("never sends a bare overwrite on a batch: the API reads it as a decided-filter overwrite and refuses", async () => {
+    const result = await ready(session());
+    const all = await items();
+    await fixture.setDecisions(result.current.pair!, [{ change_id: pick(all, "Commercial sublease", "label_added").change_id, decision: "accepted" }]);
+    await act(async () => { expect((await result.current.bulk("rejected", { filters: { entity: [`${ns}Sublease`] } })).status).toBe("confirm"); });
+    expect(result.current.orphanPrompt).toMatchObject({ kind: "bulk", cascade: { will_overwrite: { accepted: 2 } } });
+    const write = vi.spyOn(backend, "setDecisionsByFilter");
+    // Even if a caller asks for it, the batch body carries no cascade overwrite; the refusal re-asks and stores nothing.
+    await act(async () => { expect((await result.current.resolveOrphans({ policy: "reject_descendants", overwrite: true })).status).toBe("confirm"); });
+    expect(write.mock.calls[0][3]).not.toHaveProperty("overwrite");
+    expect(result.current.orphanPrompt).toBeTruthy();
+    expect(await rejectedCount()).toBe(0);
+    // The choice that overturns nothing goes through.
+    await act(async () => { expect((await result.current.resolveOrphans({ policy: "leave_undecided" })).status).toBe("saved"); });
+  });
 });

@@ -699,7 +699,9 @@ export function useReviewSession({
       result = await backend.setDecisionsByFilter(target, decision, scope, {
         ...(overwrite ? { overwrite: true, expected_count: preview.will_overwrite } : {}),
         ...(preview.reverses_rejections.length ? { reverse_rejections: true } : {}),
-        ...policyOptions(orphan),
+        // On a batch, `overwrite` means "replace decided marks in the filter" and needs its count. A cascade's
+        // overturn cannot ride on it, so the batch's own setting stands and the dialog withholds that option.
+        ...(({ overwrite: _cascade, ...rest }) => rest)(policyOptions(orphan)),
       });
     } catch (failure) {
       const moved = isHeadMovedError(failure);

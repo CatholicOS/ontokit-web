@@ -12,6 +12,7 @@ import {
   POLICY_LABELS,
   allHaveSuggestion,
   allowedPolicies,
+  batchOverturns,
   orphanConfirmLabel,
   orphanLine,
   orphanTitle,
@@ -50,16 +51,17 @@ const focusRing = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-
 export function OrphanDialog({ session, ...rest }: OrphanDialogProps) {
   const prompt = session.orphanPrompt;
   if (!prompt) return null;
-  // A new question starts from its own recommended answer.
-  const key = `${prompt.guard}:${prompt.kind}:${prompt.item?.change_id ?? ""}:${prompt.orphans.map(({ iri }) => iri).join("|")}`;
+  // A new question starts from its own recommended answer; so does one whose recommended option just became unavailable.
+  const key = `${prompt.guard}:${prompt.kind}:${prompt.item?.change_id ?? ""}:${prompt.orphans.map(({ iri }) => iri).join("|")}:${batchOverturns(prompt) ? "batch-overturn" : ""}`;
   return <OrphanDialogBody key={key} prompt={prompt} session={session} {...rest} />;
 }
 
 function OrphanDialogBody({ prompt, session, projectId, accessToken, branch }: OrphanDialogProps & { prompt: OrphanPrompt }) {
   const id = useId();
   const { guard, orphans, confirmation } = prompt;
-  const allowed = allowedPolicies(orphans, guard);
-  const recommended = recommendedPolicy(orphans, guard);
+  const stuck = batchOverturns(prompt);
+  const allowed = allowedPolicies(orphans, guard, stuck);
+  const recommended = recommendedPolicy(orphans, guard, stuck);
   const suggestions = parentChoices(orphans);
   const shared = sharedSuggestion(orphans);
   const everyClassHasOne = allHaveSuggestion(orphans);
@@ -82,7 +84,7 @@ function OrphanDialogBody({ prompt, session, projectId, accessToken, branch }: O
   const context = confirmation ? confirmationCopy(confirmation, { closure: false }).lines : [];
   const writes = guard === "reject" ? policyWrites(policy, prompt, confirmation?.preview, prompt.cascade) : [];
   const choosing = prompt.intent === "choose_parent";
-  const blocked = rejectChildrenBlocked(orphans);
+  const blocked = rejectChildrenBlocked(orphans, stuck);
   const shown = expanded ? orphans : orphans.slice(0, ORPHAN_LIST_LIMIT);
   const hidden = orphans.length - shown.length;
   const many = orphans.length !== 1;
@@ -174,7 +176,7 @@ function OrphanDialogBody({ prompt, session, projectId, accessToken, branch }: O
             )}
             <span id={`${id}-${value}`} className="block text-sm text-slate-600 dark:text-slate-400">
               {off ? blocked : policyDescription(value, orphans)}
-              {value === recommended && !off && ` ${recommendationReason(orphans, guard)}`}
+              {value === recommended && !off && ` ${recommendationReason(orphans, guard, stuck)}`}
             </span>
             {value === "reject_descendants" && !off && overturns && (
               <span data-testid="orphan-overturns" className="mt-0.5 flex items-start gap-1 text-sm font-medium text-amber-900 dark:text-amber-200">

@@ -75,17 +75,26 @@ export function invalidOrphanParent(error: unknown): string | undefined {
 export const allAddedInDraft = (orphans: readonly Orphan[]) => orphans.every((orphan) => orphan.added_in_draft);
 export const allHaveSuggestion = (orphans: readonly Orphan[]) => orphans.every((orphan) => orphan.suggested_parents.length > 0);
 
+/**
+ * A batch cannot confirm a cascade that overturns accepted changes: on the bulk route `overwrite`
+ * belongs to the batch's own decision filter. This is how many acceptances stand in the way.
+ */
+export function batchOverturns(subject: { kind: "single" | "bulk"; cascade?: OrphanCascade; confirmation?: { overwrite: boolean } }) {
+  return subject.kind === "bulk" && !subject.confirmation?.overwrite ? cascadeOverturns(subject.cascade) : 0;
+}
+
 /** The policies the API will take for these orphans. An accept resolves only by moving the class. */
-export function allowedPolicies(orphans: readonly Orphan[], guard: OrphanGuard): OrphanPolicy[] {
+export function allowedPolicies(orphans: readonly Orphan[], guard: OrphanGuard, blockedOverturns = 0): OrphanPolicy[] {
   if (guard === "accept") return ["reparent"];
-  return allAddedInDraft(orphans) ? ["reject_descendants", "reparent", "leave_undecided"] : ["reparent", "leave_undecided"];
+  return allAddedInDraft(orphans) && !blockedOverturns ? ["reject_descendants", "reparent", "leave_undecided"] : ["reparent", "leave_undecided"];
 }
 
 /**
  * The option the dialog preselects. Classes the draft added under the rejected
  * class go with it; a class the ontology already holds must keep a parent.
  */
-export function recommendedPolicy(orphans: readonly Orphan[], guard: OrphanGuard): OrphanPolicy {
+export function recommendedPolicy(orphans: readonly Orphan[], guard: OrphanGuard, blockedOverturns = 0): OrphanPolicy {
+  if (guard === "reject" && blockedOverturns && allAddedInDraft(orphans)) return "leave_undecided";
   return guard === "reject" && allAddedInDraft(orphans) ? "reject_descendants" : "reparent";
 }
 
@@ -218,9 +227,10 @@ export function policyDescription(policy: OrphanPolicy, orphans: readonly Orphan
 }
 
 /** Why the dialog preselects its recommended option, in one line. */
-export function recommendationReason(orphans: readonly Orphan[], guard: OrphanGuard) {
+export function recommendationReason(orphans: readonly Orphan[], guard: OrphanGuard, blockedOverturns = 0) {
   if (guard === "accept") return "A class needs a parent to reach the pull request.";
   const existing = orphans.filter((orphan) => !orphan.added_in_draft);
+  if (!existing.length && blockedOverturns) return "Nothing you accepted is overturned.";
   if (!existing.length) {
     return orphans.length === 1
       ? "The draft added this class under the one you are rejecting."
@@ -230,9 +240,12 @@ export function recommendationReason(orphans: readonly Orphan[], guard: OrphanGu
 }
 
 /** Why "Reject children too" is off, or nothing when it is on offer. */
-export function rejectChildrenBlocked(orphans: readonly Orphan[]) {
+export function rejectChildrenBlocked(orphans: readonly Orphan[], blockedOverturns = 0) {
   const existing = orphans.filter((orphan) => !orphan.added_in_draft);
-  if (!existing.length) return "";
+  if (!existing.length) {
+    if (!blockedOverturns) return "";
+    return `Not available for a batch: it would overturn ${countLabel(blockedOverturns, "change")} you accepted. Reject the parent class from its own row to confirm that.`;
+  }
   return `Not available: ${nameSeries(existing.slice(0, 3).map(({ label }) => label))}${existing.length > 3 ? ", and others," : ""} already ${existing.length === 1 ? "exists" : "exist"} in the ontology, and a review cannot reject an existing class.`;
 }
 

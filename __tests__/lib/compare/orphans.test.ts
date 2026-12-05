@@ -3,6 +3,7 @@ import type { Orphan } from "@/lib/api/compare";
 import { ApiError } from "@/lib/api/client";
 import {
   allowedPolicies,
+  batchOverturns,
   cascadeOfError,
   cascadeRefused,
   overturnNote,
@@ -235,4 +236,24 @@ describe("cascade counts", () => {
     expect(cascadeRefused(error(409, { code: "count_mismatch", cascade: { changes: 4, will_overwrite: { accepted: 0 } } }))).toBeUndefined();
     expect(cascadeRefused(error(422, { code: "count_mismatch", cascade }))).toBeUndefined();
   });
+
+describe("a batch whose cascade would overturn acceptances", () => {
+  const cascade = { changes: 4, will_overwrite: { accepted: 2, rejected: 0 } };
+
+  it("counts the acceptances only for a batch that is not itself an overwrite", () => {
+    expect(batchOverturns({ kind: "bulk", cascade, confirmation: { overwrite: false } })).toBe(2);
+    expect(batchOverturns({ kind: "bulk", cascade })).toBe(2);
+    expect(batchOverturns({ kind: "single", cascade })).toBe(0);
+    expect(batchOverturns({ kind: "bulk", cascade, confirmation: { overwrite: true } })).toBe(0);
+    expect(batchOverturns({ kind: "bulk", cascade: { changes: 4 } })).toBe(0);
+  });
+
+  it("withholds Reject children too, says why, and recommends the choice that overturns nothing", () => {
+    expect(allowedPolicies([gecko, iguana], "reject", 2)).toEqual(["reparent", "leave_undecided"]);
+    expect(recommendedPolicy([gecko, iguana], "reject", 2)).toBe("leave_undecided");
+    expect(rejectChildrenBlocked([gecko, iguana], 2)).toBe("Not available for a batch: it would overturn 2 changes you accepted. Reject the parent class from its own row to confirm that.");
+    expect(rejectChildrenBlocked([gecko], 1)).toContain("overturn 1 change you accepted");
+    expect(rejectChildrenBlocked([gecko, iguana])).toBe("");
+  });
+});
 });
