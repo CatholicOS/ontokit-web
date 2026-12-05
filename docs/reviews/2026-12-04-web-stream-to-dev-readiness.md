@@ -1,68 +1,95 @@
 # Web stream to `dev`: release readiness
 
-Date: 2026-12-04. Scope: `drain/1120-integration` → `dev` in `ontokit-web`,
+Date: 2026-12-04, refreshed 2026-12-05. Scope: `drain/1120-integration` → `dev` in `ontokit-web`,
 carried by the branch `release/1120-stream-to-dev-1204`.
 
 ## Verdict
 
-**Ready with conditions.** Every local gate passes on the code head
-`db3ca203`. Merge after these hold:
+**Ready.** On 2026-12-05 this branch took the whole stream through pull
+request 103 (`drain/1120-integration` at `fd12f97b`). Every local gate passes
+on the code head `ef71e827`; the commits after it change only this file and
+a handoff. Conditions:
 
-1. The API stream (ontokit-api pull request 95) sits on API `dev`. This web
-   needs its compare, changes, and graph routes. Met on 2026-12-05.
-2. The three stream pull requests listed under "Still to land" have merged
-   into `drain/1120-integration`, this branch has taken them, and the gates
-   have run again on the new head.
+1. The API stream sits on API `dev` (`b3cd9c7f`). Met on 2026-12-05.
+2. Every stream pull request has merged into `drain/1120-integration`, this
+   branch has taken them, and the gates ran again on the new head. Met on
+   2026-12-05; see "Included pull requests".
 3. The required GitHub checks on the pull request pass: `build`, `lint`,
    `test`, `type-check`, `docker-build`, and `scan`.
 
 The stream adds a repaired and redrawn Graph view, a Compare and review List
-page, review mode inside Tree and Graph, and a Changes page. It sits
-119 commits ahead of `dev` and 0 behind.
+page, review mode inside Tree and Graph, an orphan dialog for rejected
+parents, and a Changes page.
+
+## Included pull requests
+
+| Pull request | Subject |
+| --- | --- |
+| 93 | Restore the unsaved Source preview; repair five test failures on the diff stream |
+| 95 | Load the entity graph from the served route, with honest loading, empty, and error states |
+| 96 | Labelled lineage layout, sibling and children switches, designed states |
+| 94 | Compare and review page, with review mode in Tree and Graph (carries 97) |
+| 99 | Fix a flaky CI test; harden review session identity, URL state, and the seed script |
+| 100 | Dim graph changes outside the filters; Exit from a copied link goes to the default branch |
+| 102 | Prove properties, individuals, and filtered graph reads against the real API |
+| 98 | Ask what happens to children before rejecting their parent |
+| 103 | Reader privacy: null-safe web for withheld identities |
+
+The earlier `drain/1120-*` branches (generative UI, diff, bulk expansion,
+review fixes) merged into the stream directly, before these pull requests.
 
 ## Gates
 
-All ran on the home box. Heavy suites ran under an 8 GB memory cap. Lint,
-types, the browser suite, and the secret scan ran on the code head
-`db3ca203`. The full unit suite, the node suites, and the production build
-ran on `f94fb691`, two commits earlier; those two commits change one line
-of a browser spec and one class name on a button, and that component's own
-unit tests ran again on `db3ca203` (125 of 125 passed). The review file itself landed in a
-later, docs-only commit.
+All ran on the home box on the code head `ef71e827` (the stream merge
+`ecb39c71` plus the Semgrep rewrite). The unit suite ran under an 8 GB
+memory cap.
 
 | Gate | Command | Result | Exit |
 | --- | --- | --- | --- |
 | Lint | `npm run lint` | 0 errors, 22 warnings | 0 |
 | Types | `npm run type-check` | no errors | 0 |
-| Unit and integration, with coverage (CI `test`) | `npm run test:coverage -- --run --maxWorkers=4` | 418 files, 6,170 tests passed | 0 |
-| Hermetic node suites (CI `e2e-unit`) | `test:e2e:ownership`, `:profiles`, `:evidence`, `:identity`, `test:ctt` under `umask 077` | 284 of 284 tests passed (35, 61, 107, 13, 68) | 0 |
-| Production build (CI `build`) | `npm run build` with `AUTH_MODE=optional` and the CI API URLs | compiled, type-checked, 40 routes | 0 |
-| Browser: Compare List and review mode | `npx playwright test --config playwright.compare.config.ts --trace off` | 15 passed, 3 skipped by design (desktop-only checks on the phone project), 0 failed | 0 |
-| Docker image (CI `docker-build`) | `docker build --build-arg AUTH_MODE=optional`, then `scripts/verify-auth-image.sh <image> optional anonymous` | built; 4 of 4 checks pass | 0 |
-| Secrets | `gitleaks git --log-opts="origin/dev..HEAD"` | no leaks found | 0 |
+| Unit and integration | `box-run --max 8G -- npx vitest run --maxWorkers=4` | 426 files, 6,301 tests passed | 0 |
+| Browser: Compare, review mode, orphan dialog (fixtures) | `npx playwright test --config playwright.compare.config.ts --trace off` | 31 passed, 3 skipped by design (desktop-only checks on the phone project), 0 failed | 0 |
+| Browser: reader privacy (mocked API) | `npx playwright test --config playwright.reader-privacy.config.ts --trace off` | 9 passed | 0 |
+| Browser: review mode against the real API | `npx playwright test --config playwright.review-mode.config.ts --trace off` | 27 passed, 2 skipped (the two `test.fixme` open defects below), 0 failed | 0 |
+| Signed-out pull request page against the real API | one-off headless script, light and dark | names withheld; no "undefined", "null", or "Unknown"; no page errors | 0 |
+| Secrets | `gitleaks git --log-opts="origin/dev..HEAD"` | 126 commits scanned, no leaks found | 0 |
 | Machine paths | search the diff against `dev` for home-directory paths | 0 added lines | 0 |
 
-CI runs no Playwright job; the browser suite above runs locally only. The
-`docker-auth-smoke` matrix (required and optional, configured) did not run
-locally; Actions runs it on the pull request. The Docker image was built
-before the two small accessibility and Compare-link commits; Actions rebuilds
-it on the head.
+- **Real-API stack:** ontokit-api `dev` at `b3cd9c7f`, its smoke server
+  (`ONTOKIT_SMOKE_AUTH_BYPASS=1`), PostgreSQL 17 with pgvector and Redis 7 in
+  throwaway containers, migrations at head. The config's global setup seeded
+  the class and the properties projects; seven more projects from
+  `scripts/seed_compare_review_smoke.py` fed `REVIEW_ORPHAN_PROJECT_IDS`, so
+  the seven orphan tests ran rather than skipped.
+- **Signed-out pull request page:** the smoke API signs every caller in, so
+  the browser held no session and each API request named a user outside the
+  project; the API redacts such a reader exactly as it redacts a signed-out
+  one. On a public project's pull request with one review and one comment,
+  the page showed the bodies, dates, and states, with no author names, IDs,
+  or emails. The review and comment bodies stay visible: the API withholds
+  identities on pull requests, not their text.
+- **Not run locally this pass:** the production build, the hermetic node
+  suites, and the Docker image. Actions runs `build`, `e2e-unit`,
+  `docker-build`, and `docker-auth-smoke` on the pull request. The bundle
+  and image findings below come from the 2026-12-04 pass on `db3ca203`.
 
 ### GitHub Actions on the pull request
 
 On head `613e5b49`, `build`, `lint`, `test`, `type-check`, `e2e-unit`,
 `docker-build`, and both `docker-auth-smoke` jobs passed. `scan` (Semgrep,
 a required check) failed with two blocking findings of one rule,
-`detect-non-literal-regexp`, in two browser specs: each builds a pattern
-from a class label written in the spec. Pull requests into the stream branch
-never ran Semgrep, which runs only for `dev`, so the stream carried them
-unseen. This branch now marks both lines with the repository's `nosemgrep`
-form and a reason.
+`detect-non-literal-regexp`, in two browser specs. Pull requests into the
+stream branch never ran Semgrep, which runs only for `dev`, so the stream
+carried them unseen.
 
-- **One more is coming:** stream pull request 100 added a third pattern of
-  the same kind in `ui-tests/review-mode.spec.ts` (built from the `HEAD`
-  constant). It will fail `scan` when the stream merges into this branch,
-  and needs the same one-line mark.
+- **Fixed by rewrite:** the stream merge brought a third instance (pull
+  request 100's branch-selector lookup). All three sites now find elements
+  without building a pattern: the tree-row lookups in
+  `ui-tests/review-mode.spec.ts` and `ui-tests/review-mode-real-api.spec.ts`
+  match the row's `aria-label` prefix, as `ui-tests/review-orphans.spec.ts`
+  already did, and the branch selector is the button holding the draft's
+  exact name. No `nosemgrep` mark remains in `ui-tests/`.
 
 ## Build and bundle
 
@@ -161,13 +188,12 @@ and `user_name`, author lists are empty, and
   render. A shared link's `author=` value resolves against that list first,
   so it never reaches the API and cannot draw the 403. The same test asserts
   no request carries `author`.
-- **Entity history tab:** falls back to "Unknown" when a name is missing.
-- **Analytics page:** contributors render an initial and a name, with "?"
-  as the initial fallback. The API stream redacts only the changes feed, so
-  this page receives no nulls today.
-- **Avatars:** these views draw initials, not images, so no image can break.
-- **Out of scope here:** compare and review consumers of the null reviewer
-  fields; pull request 98 covers them.
+- **Everywhere else (pull request 103):** the API (its pull request 99)
+  also withholds names, IDs, and emails on pull requests, revision history,
+  commits, analytics, members, and branches. The web omits the byline when a
+  person is withheld, never prints a placeholder, and never treats a withheld
+  author as the current user. Entity history no longer says "Unknown".
+- **Compare and review:** pull request 98 handles null reviewer fields.
 
 ## Accessibility
 
@@ -256,28 +282,14 @@ if the API rollback requires it, and only from the backup plan in step 1.
   twice in four full runs, once per layout, while other suites loaded the
   box; it then passed 6 of 6 when repeated alone. It exercises review code
   this branch did not change. Treat one red run as a rerun, two as a defect.
-- **Real-API browser suite:** `playwright.review-mode.config.ts` did not run
-  in this pass. The production image check above exercised the real API for
-  the editor, Graph, and Compare List only.
-- **Signed-out privacy against a live API:** proven by tests with the API's
-  documented shapes, not by a signed-out browser run; the local smoke API
-  signs every caller in.
+- **Signed-out privacy against a live API:** proven for the pull request
+  page with a non-member reader (see "Gates"); a true anonymous call to a
+  live API, through real sign-in, remains unproven.
 - **Ask AI to revise:** never run against a live model (carried from the
   stream handoff).
 - **Graph card names:** a plain card's name now includes its child count
   ("Contract 1 child"). Scripts or tests that look cards up by exact name
   need the new form.
-
-## Still to land on the stream
-
-| Pull request | Subject | State |
-| --- | --- | --- |
-| 98 | Ask what happens to children before rejecting their parent; null-safe compare and review consumers | open |
-| 100 | Dim graph changes outside the filters; Exit from a copied link goes to the default branch | merged into the stream on 2026-12-05; not yet in this branch |
-| not yet opened | Real-API browser coverage for properties and individuals | pending |
-
-After they merge, merge `drain/1120-integration` into this branch, rerun the
-gates above, and update this file's numbers.
 
 ## Fixes made on this branch
 
@@ -290,6 +302,13 @@ gates above, and update this file's numbers.
 - `components/editor/ClassDetailPanel.tsx`: Propose Edit text contrast.
 - `ui-tests/review-mode.spec.ts`: axe sweep in light and dark; the sibling
   card lookup accepts a child count.
+- Stream merge (`ecb39c71`): kept the stream's null-returning
+  `changeAuthorLabel` (same output as this branch's version, which it
+  replaces); a graph card's name keeps both the child count (this branch)
+  and the filter note (the stream); the spec keeps both the axe sweep and
+  the owner-decision tests.
+- `ui-tests/review-mode.spec.ts`, `ui-tests/review-mode-real-api.spec.ts`:
+  element lookups without built regular expressions (Semgrep).
 - Tests: `__tests__/app/project-changes.integration.test.tsx`,
   `__tests__/app/project-compare.integration.test.tsx`,
   `__tests__/lib/api/changes.test.ts`,
