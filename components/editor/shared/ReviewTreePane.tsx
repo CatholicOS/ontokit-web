@@ -4,10 +4,10 @@ import { useEffect, useMemo, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { useReviewMode, type ReviewModeValue } from "@/components/review/ReviewModeProvider";
-import { MAX_COMPARE_PAGE_SIZE, needsRenewal, type CompareItem, type CompareTreeKind } from "@/lib/api/compare";
+import { MAX_COMPARE_PAGE_SIZE, type CompareTreeKind } from "@/lib/api/compare";
+import { individualRows, stepIndividualChange } from "@/lib/compare/individualWalk";
 import { compareKey } from "@/lib/hooks/useCompare";
 import { useReviewTree, useReviewTreeScope } from "@/lib/hooks/useReviewTree";
-import type { EntityTreeNode, ReviewRowInfo } from "@/lib/ontology/types";
 import { cn } from "@/lib/utils";
 import { ReviewRowsProvider, type ReviewRowActions } from "./ChangedEntitiesContext";
 import { EntityTree } from "./EntityTree";
@@ -167,31 +167,6 @@ function ActiveTreePane({ kind, selectedIri, onSelect, expandedInFullTree, child
 
 // ---- Individuals: a flat list of the ones the draft changes (R11) ----
 
-const undecided = (item: CompareItem) => !item.decision || item.decision.decision === "pending" || needsRenewal(item.decision);
-
-function individualRows(items: CompareItem[]): EntityTreeNode[] {
-  const rows = new Map<string, EntityTreeNode & { review: ReviewRowInfo }>();
-  for (const item of items) {
-    let row = rows.get(item.entity.iri);
-    if (!row) {
-      row = {
-        iri: item.entity.iri, label: item.entity.label ?? item.entity.iri, children: [], isExpanded: false, isLoading: false,
-        hasChildren: false, entityType: "individual",
-        review: { status: "changed", ghost: false, movedFrom: [], movedTo: [], matching: 0, undecided: 0, selfMatching: 0, selfUndecided: 0, ai: false },
-      };
-      rows.set(item.entity.iri, row);
-    }
-    const info = row.review;
-    if (item.change_type === "entity_added") info.status = "added";
-    if (item.change_type === "entity_removed") { info.status = "removed"; info.ghost = true; }
-    info.matching += 1;
-    info.selfMatching += 1;
-    if (undecided(item)) { info.undecided += 1; info.selfUndecided += 1; }
-    if (item.origin !== "human") info.ai = true;
-  }
-  return [...rows.values()].sort((left, right) => left.label.localeCompare(right.label));
-}
-
 type IndividualPaneProps = Pick<ReviewTreePaneProps, "selectedIri" | "onSelect" | "children">;
 
 export function ReviewIndividualPane(props: IndividualPaneProps) {
@@ -215,6 +190,16 @@ function ActiveIndividualPane({ selectedIri, onSelect, children, review }: Indiv
   const nodes = useMemo(() => individualRows(page.data?.items ?? []), [page.data]);
   const marks = useMemo(() => new Map(nodes.map((node) => [node.iri, node.review!])), [nodes]);
   const actions = useRowActions(review, tree.retry, false);
+
+  // Previous and Next stay among the individuals while this tab is open.
+  const { setWalker } = review;
+  const items = page.data?.items;
+  const anyDecision = filters.decision.length > 0;
+  useEffect(() => {
+    if (!items) return;
+    setWalker((direction, after) => stepIndividualChange(items, direction, after, anyDecision));
+    return () => setWalker(undefined);
+  }, [setWalker, items, anyDecision]);
   const { select, selectLive } = tree;
   const selectLiveRow = useMemo(() => (iri: string) => { selectLive(); onSelect(iri); }, [selectLive, onSelect]);
 

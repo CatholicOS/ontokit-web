@@ -61,6 +61,8 @@ export interface ReviewModeValue {
   /** The tree the reviewer is in; Previous and Next walk its order. The active tab's tree sets it. */
   treeKind: CompareTreeKind | undefined;
   setTreeKind: (kind: CompareTreeKind | undefined) => void;
+  /** A tab whose entities have no hierarchy (individuals) walks its own list; undefined hands the walk back to the tree. */
+  setWalker: (walker: ReviewWalker | undefined) => void;
   hasPendingEdit: boolean;
   ontologyPath?: string;
   /** Open the proposal that replaced the change the last decision was refused on. */
@@ -137,6 +139,9 @@ export interface ReviewModeProviderProps {
   children: ReactNode;
 }
 
+/** Answers Previous and Next from a list the tab holds, in place of the API's tree walk. */
+export type ReviewWalker = (direction: "next" | "prev", after?: string) => CompareItem | null;
+
 export function ReviewModeProvider({
   projectId, accessToken, sessionStatus, userId, ontologyPath, userRole, activeBranch, onSwitchBranch, onNavigate, kind, actionsRef, children,
 }: ReviewModeProviderProps) {
@@ -153,6 +158,8 @@ export function ReviewModeProvider({
   const active = state.active;
   const [ownKind, setTreeKind] = useState<CompareTreeKind>();
   const treeKind = ownKind ?? kind;
+  const walker = useRef<ReviewWalker | undefined>(undefined);
+  const setWalker = useCallback((next: ReviewWalker | undefined) => { walker.current = next; }, []);
 
   const session = useReviewSession({
     projectId, backend, viewer: active ? viewer : null, base: state.base, head: state.head,
@@ -243,12 +250,14 @@ export function ReviewModeProvider({
   const hasFilters = REVIEW_FILTER_KEYS.some((key) => state.filters[key].length > 0);
 
   const move = useCallback(async (direction: "next" | "prev") => {
-    let found = await session.next(direction, state.change);
+    const own = walker.current;
+    const step = async (after?: string) => own ? { change: own(direction, after), path: [] } : session.next(direction, after);
+    let found = await step(state.change);
     if (!found) return;
     // A link or the stored resume point can name a change the draft no longer holds, and the
     // API answers an unknown anchor with nothing. Start from the edge rather than report the end.
     if (!found.change && state.change && current?.change_id !== state.change) {
-      found = await session.next(direction);
+      found = await step();
       if (!found) return;
     }
     if (!found.change) {
@@ -303,6 +312,7 @@ export function ReviewModeProvider({
       viewer,
       treeKind,
       setTreeKind,
+      setWalker,
       ontologyPath,
       hasPendingEdit: !!pendingEdit,
       syncCurrent,

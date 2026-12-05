@@ -46,6 +46,8 @@ interface OntologyGraphProps {
   /** Which optional relatives to draw. Leave unset to let the panel keep its own state. */
   view?: GraphViewOptions;
   onViewChange?: (view: GraphViewOptions) => void;
+  /** What to say when nothing is in focus, in place of "Pick a class". */
+  emptyState?: { title: string; body: string };
 }
 
 interface BandData {
@@ -275,6 +277,7 @@ function GraphPanel({
   onNavigateToClass,
   view: controlledView,
   onViewChange,
+  emptyState,
   source,
   reviewing,
 }: OntologyGraphProps & { source: GraphSource; reviewing?: GraphReviewing }) {
@@ -428,8 +431,8 @@ function GraphPanel({
 
   if (!focusIri) {
     return (
-      <GraphState title="Pick a class">
-        Select a class in the tree to see its parents, children, and related classes.
+      <GraphState title={emptyState?.title ?? "Pick a class"}>
+        {emptyState?.body ?? "Select a class in the tree to see its parents, children, and related classes."}
       </GraphState>
     );
   }
