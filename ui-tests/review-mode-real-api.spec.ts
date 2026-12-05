@@ -217,7 +217,7 @@ test("a branch accepts all its changes after a counted confirmation", async ({ p
   expect((await compare(page.request, { subtree: `${NS}Remedy`, decision: "accepted" })).total).toBe(4);
 });
 
-test("rejecting an added class asks before it rejects the classes under it", async ({ page }) => {
+test("rejecting an added class asks what happens to the classes under it before it rejects anything", async ({ page }) => {
   await signIn(page, "smoke-editor");
   await page.goto(reviewUrl());
   await openEveryBranch(page);
@@ -225,12 +225,15 @@ test("rejecting an added class asks before it rejects the classes under it", asy
   const added = change(page, /^Entity added/);
   await expect(added).toContainText("New class in this draft");
   await added.getByRole("button", { name: /^Reject for/ }).click();
-  const confirm = page.getByRole("dialog").last();
+  // The rejection strands Arbitration and Mediation, so the review asks what happens to them first.
+  const confirm = page.getByTestId("orphan-dialog");
+  await expect(confirm).toHaveAccessibleName("Rejecting Alternative Dispute Resolution leaves 2 classes without a parent");
+  await confirm.getByRole("radio", { name: /^Decide later/ }).check();
   // The class's own label and parent, and the two links that put Arbitration and Mediation under it.
-  await expect(confirm).toContainText("Reject 5 changes?");
-  await expect(confirm).toContainText("Also rejects 4 dependent changes on Alternative Dispute Resolution, Arbitration, Mediation.");
+  await expect(confirm.getByTestId("orphan-writes")).toContainText("Rejects 5 changes: this one and 4 that depend on it (on Alternative Dispute Resolution, Arbitration, Mediation).");
   await shot(page, "closure-confirm-desktop");
   await confirm.getByRole("button", { name: /^Reject 5 changes$/ }).click();
+  await expect(confirm).toHaveCount(0);
   await expect(row(page, /^Alternative Dispute Resolution, added, .*6 changes undecided in this branch; decided so far: 0 accepted, 5 rejected$/)).toBeVisible();
   await expect(progress(page)).toContainText("12 of 46 decided");
   const rejected = (await compare(page.request, { subtree: `${NS}DisputeResolution`, decision: "rejected" })).items;
