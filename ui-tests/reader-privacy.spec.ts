@@ -159,7 +159,7 @@ test.describe("reader whose identities are withheld", () => {
 
   test("changes page drops a shared author link without calling the author filter", async ({ page }) => {
     await page.goto(`/projects/${PROJECT}/changes?author=someone`);
-    await expect(page.getByText(/author filter in this link does not apply/)).toBeVisible();
+    await expect(page.getByText("Only project members can filter changes by author.")).toBeVisible();
     await expect(page.getByRole("group", { name: "Author" })).toHaveCount(0);
     expect(requests.filter((r) => /[?&]author=/.test(r))).toEqual([]);
     await checkPage(page, errors);
