@@ -166,19 +166,25 @@ export function CommitDetailView({
 
         {/* Metadata section */}
         <div className="mb-6 space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/50">
-          {/* Author */}
-          <div className="flex items-start gap-3">
-            <User className="mt-0.5 h-4 w-4 flex-shrink-0 text-slate-400" />
-            <div>
-              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                {commit.author_name}
-              </div>
-              <div className="flex items-center gap-1 text-xs text-slate-500">
-                <Mail className="h-3 w-3" />
-                {commit.author_email}
+          {/* Author: omitted entirely when the API withholds it */}
+          {(commit.author_name || commit.author_email) && (
+            <div className="flex items-start gap-3">
+              <User className="mt-0.5 h-4 w-4 flex-shrink-0 text-slate-400" />
+              <div>
+                {commit.author_name && (
+                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    {commit.author_name}
+                  </div>
+                )}
+                {commit.author_email && (
+                  <div className="flex items-center gap-1 text-xs text-slate-500">
+                    <Mail className="h-3 w-3" />
+                    {commit.author_email}
+                  </div>
+                )}
               </div>
             </div>
-          </div>
+          )}
 
           {/* Date */}
           <div className="flex items-center gap-3">

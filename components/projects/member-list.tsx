@@ -3,11 +3,15 @@
 import { useState } from "react";
 import { MoreVertical, Shield, Pencil, Eye, UserMinus, Crown, ArrowRightLeft, Lightbulb } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { WithheldNote } from "@/components/people/WithheldNote";
+import { peopleWithheld } from "@/lib/people";
 import { cn } from "@/lib/utils";
 import type { ProjectMember, ProjectRole, MemberUpdate } from "@/lib/api/projects";
 
 interface MemberListProps {
   members: ProjectMember[];
+  /** The API's member count; non-zero with no members listed means the list is withheld. */
+  total?: number;
   currentUserId: string;
   currentUserRole: ProjectRole;
   isPublic?: boolean;
@@ -49,6 +53,7 @@ const roleColors: Record<ProjectRole, string> = {
 
 export function MemberList({
   members,
+  total,
   currentUserId,
   currentUserRole,
   isPublic = false,
@@ -114,6 +119,17 @@ export function MemberList({
       !!onTransferOwnership
     );
   };
+
+  if (peopleWithheld(members.length, total)) {
+    return (
+      <div className="space-y-1 py-4">
+        <p className="font-medium text-slate-900 dark:text-slate-100">
+          {total} {total === 1 ? "member" : "members"}
+        </p>
+        <WithheldNote />
+      </div>
+    );
+  }
 
   return (
     <div className="divide-y divide-slate-200 dark:divide-slate-700">

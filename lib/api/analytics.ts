@@ -20,8 +20,8 @@ export interface ChangeEvent {
   entity_iri: string;
   entity_type: string;
   event_type: ChangeEventType;
-  user_id: string;
-  user_name?: string;
+  user_id: string | null;
+  user_name?: string | null;
   commit_hash?: string;
   origin?: ChangeOrigin;
   origin_model?: string | null;

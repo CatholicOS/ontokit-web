@@ -7,7 +7,6 @@ import {
   History,
   GitMerge,
   GitBranch,
-  User,
   Calendar,
   X,
 } from "lucide-react";
@@ -16,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { GitGraph } from "./GitGraph";
 import { CommitDetailView } from "./CommitDetailView";
 import { DEFAULT_GRAPH_CONFIG } from "@/lib/git-graph/types";
+import { Byline } from "@/components/people/Byline";
 
 interface RevisionHistoryPanelProps {
   projectId: string;
@@ -128,6 +128,7 @@ export function RevisionHistoryPanel({
         </div>
         <button
           onClick={onClose}
+          aria-label="Close revision history"
           className="rounded-sm p-1 hover:bg-slate-100 dark:hover:bg-slate-700"
         >
           <X className="h-5 w-5" />
@@ -221,13 +222,12 @@ export function RevisionHistoryPanel({
                             <span className="font-mono" title={commit.hash}>
                               {commit.short_hash}
                             </span>
-                            <span className="flex items-center gap-0.5">
-                              <User className="h-3 w-3" />
-                              <span className="max-w-[80px] truncate">
-                                {commit.author_name}
-                              </span>
-                            </span>
-                            <span className="flex items-center gap-0.5 text-slate-400">
+                            <Byline
+                              name={commit.author_name}
+                              className="gap-0.5"
+                              textClassName="max-w-[80px] truncate"
+                            />
+                            <span className="flex items-center gap-0.5 text-slate-500 dark:text-slate-400">
                               <Calendar className="h-3 w-3" />
                               {formatDate(commit.timestamp)}
                             </span>

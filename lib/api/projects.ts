@@ -32,8 +32,8 @@ export interface Project {
   name: string;
   description?: string;
   is_public: boolean;
-  owner_id: string;
-  owner?: ProjectOwner;
+  owner_id: string | null;
+  owner?: ProjectOwner | null;
   created_at: string;
   updated_at?: string;
   member_count: number;
