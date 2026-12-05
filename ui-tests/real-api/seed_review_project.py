@@ -10,7 +10,39 @@ expectations follow this draft, so change them together.
 """
 
 import asyncio
+import ipaddress
+import os
+import sys
+from urllib.parse import urlsplit
 from uuid import uuid4
+
+
+def refuse_non_loopback_database(url: str | None) -> None:
+    """Exit unless `url` names a loopback host; the seed writes projects and branches.
+
+    Runs before the API's modules load, so a wrong DATABASE_URL never opens a connection.
+    A socket-path URL (no host) counts as local; a missing or unreadable URL does not.
+    """
+    if not url:
+        sys.exit("Refusing to seed: DATABASE_URL is not set.")
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        # `?host=/var/run/postgresql` names a local socket directory.
+        socket_dir = any(entry.startswith("host=/") for entry in parts.query.split("&"))
+    except ValueError:
+        sys.exit("Refusing to seed: DATABASE_URL could not be read.")
+    if not host and socket_dir:
+        return
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback:
+        sys.exit(f"Refusing to seed: DATABASE_URL host {host or '(none)'!r} is not a loopback host.")
+
+
+refuse_non_loopback_database(os.environ.get("DATABASE_URL"))
 
 from sqlalchemy import insert
 

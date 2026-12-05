@@ -49,6 +49,26 @@ beforeEach(() => {
 afterEach(() => client.clear());
 
 describe("useReviewSession", () => {
+  it("hands out the same session object across renders that change nothing it shows", async () => {
+    const view = session();
+    const result = await ready(view);
+    await waitFor(() => expect(result.current.needsRenewalCount).toBe(0));
+    const settled = result.current;
+    view.rerender();
+    view.rerender();
+    expect(result.current).toBe(settled);
+    expect(result.current.decide).toBe(settled.decide);
+  });
+
+  it("still acts on the latest state through its fixed action functions", async () => {
+    const result = await ready(session());
+    const decide = result.current.decide;
+    const label = pick(await items(), "Tenant", "label_added", "es");
+    await act(async () => { expect(await decide(label, "accepted")).toMatchObject({ status: "saved", updated: 1 }); });
+    await waitFor(() => expect(result.current.counts?.accepted).toBe(1));
+    expect(result.current.decide).toBe(decide);
+  });
+
   it("loads whole-comparison counts and the changes matching the filters", async () => {
     const result = await ready(session({ language: ["es"] }));
     // The security deposit's move is one decision, so the count sits one under the item total.
@@ -56,6 +76,24 @@ describe("useReviewSession", () => {
     expect(result.current.counts).toEqual({ accepted: 0, rejected: 0, undecided: total, decided: 0, total });
     expect(result.current.matching).toBe(11);
     await waitFor(() => expect(result.current.needsRenewalCount).toBe(0));
+  });
+
+  it("reads the renewal count from the summary and skips its own request when the API sends it", async () => {
+    const compare = vi.spyOn(backend, "compare");
+    const result = await ready(session());
+    await waitFor(() => expect(result.current.needsRenewalCount).toBe(0));
+    expect(compare.mock.calls.some(([query]) => query.decision?.includes("needs_renewal"))).toBe(false);
+  });
+
+  it("falls back to its own renewal request when the summary leaves the count out", async () => {
+    const compare = vi.spyOn(backend, "compare").mockImplementation(async (query) => {
+      const response = await fixture.compare(query);
+      const { needs_renewal: _omitted, ...summary } = response.summary;
+      return { ...response, summary };
+    });
+    const result = await ready(session());
+    await waitFor(() => expect(result.current.needsRenewalCount).toBe(0));
+    expect(compare.mock.calls.some(([query]) => query.decision?.includes("needs_renewal"))).toBe(true);
   });
 
   it("writes a single change with no closure straight away and announces it", async () => {

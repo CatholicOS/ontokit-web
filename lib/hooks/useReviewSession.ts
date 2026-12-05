@@ -248,7 +248,8 @@ export function useReviewSession({
   const renewal = useQuery({
     queryKey: [...diffKey, "renewal", base, head],
     queryFn: () => backend.compare({ base: base!, head: head!, decision: [NEEDS_RENEWAL], limit: 1 }),
-    enabled: enabled && trackRenewal,
+    // An API that counts renewal in its summary spares this extra read.
+    enabled: enabled && trackRenewal && (!!source || (!own.isLoading && own.data?.summary.needs_renewal === undefined)),
     refetchOnWindowFocus: true,
     staleTime: 30_000,
     retry: false,
@@ -966,18 +967,50 @@ export function useReviewSession({
   const shownDelta = filtered ? shownMoves.data : unitDelta;
   const existing: ComparePullRequestRef | undefined = data?.summary.pull_request ?? undefined;
 
-  return {
+  // The actions close over this render's state. Views get fixed wrappers that call the latest
+  // closures, so the session object changes only when something it shows changes, not on every
+  // render, and the tree rows that read it do not re-render for nothing.
+  const latestActions = useRef({ decide, saveEdit, bulk, confirm, retryBulk, undo, revise, reviseSelected, createPullRequest });
+  useLayoutEffect(() => {
+    latestActions.current = { decide, saveEdit, bulk, confirm, retryBulk, undo, revise, reviseSelected, createPullRequest };
+  });
+  const actions = useMemo(() => ({
+    decide: (...args: Parameters<typeof decide>) => latestActions.current.decide(...args),
+    saveEdit: (...args: Parameters<typeof saveEdit>) => latestActions.current.saveEdit(...args),
+    bulk: (...args: Parameters<typeof bulk>) => latestActions.current.bulk(...args),
+    confirm: () => latestActions.current.confirm(),
+    retryBulk: () => latestActions.current.retryBulk(),
+    undo: () => latestActions.current.undo(),
+    revise: (...args: Parameters<typeof revise>) => latestActions.current.revise(...args),
+    reviseSelected: (...args: Parameters<typeof reviseSelected>) => latestActions.current.reviseSelected(...args),
+    createPullRequest: (...args: Parameters<typeof createPullRequest>) => latestActions.current.createPullRequest(...args),
+  }), []);
+  const acknowledgeMove = useCallback(() => setHeadMoved(false), []);
+  const clearUndo = useCallback(() => setUndoStack([]), []);
+
+  const summary = data?.summary;
+  const matching = data ? Math.max(0, data.total + (shownDelta?.total ?? 0)) : undefined;
+  const needsRenewalCount = trackRenewal ? summary?.needs_renewal ?? renewal.data?.total : undefined;
+  const isLoading = !source && own.isLoading;
+  const loadError = source ? undefined : own.error ?? undefined;
+  const reload = own.refetch;
+  const undoLabel = currentUndo?.label;
+  const existingPullRequest = useMemo((): ComparePullRequestRef | undefined => pullRequest
+    ? { id: pullRequest.pull_request_id, number: pullRequest.pull_request_number, branch: pullRequest.branch, status: "open" }
+    : existing, [pullRequest, existing]);
+
+  return useMemo(() => ({
     pair,
     /** Whole-comparison numbers; `undefined` until the API answers. */
-    summary: data?.summary,
+    summary,
     counts,
     /** Decisions matching the session filters; a move's parent changes count once. */
-    matching: data ? Math.max(0, data.total + (shownDelta?.total ?? 0)) : undefined,
+    matching,
     /** Changes whose decision needs renewal; `undefined` until counted. */
-    needsRenewalCount: trackRenewal ? renewal.data?.total : undefined,
-    isLoading: !source && own.isLoading,
-    loadError: source ? undefined : own.error ?? undefined,
-    reload: own.refetch,
+    needsRenewalCount,
+    isLoading,
+    loadError,
+    reload,
     busy,
     blocked,
     announcement,
@@ -987,28 +1020,18 @@ export function useReviewSession({
     superseded,
     headMoved,
     /** Dismiss the "draft changed" banner once the view shows the new commits. */
-    acknowledgeMove: useCallback(() => setHeadMoved(false), []),
-    decide,
-    saveEdit,
-    bulk,
+    acknowledgeMove,
+    ...actions,
     confirmation,
-    confirm,
     cancel,
     bulkFailure: bulkFailure as BulkFailure | undefined,
-    retryBulk,
-    undo,
-    undoLabel: currentUndo?.label,
+    undoLabel,
     undoUnavailable,
-    clearUndo: useCallback(() => setUndoStack([]), []),
-    revise,
-    reviseSelected,
+    clearUndo,
     next,
-    createPullRequest,
     pullRequest,
     /** The open review pull request for this pair; a new apply updates it instead of opening a second. */
-    existingPullRequest: pullRequest
-      ? { id: pullRequest.pull_request_id, number: pullRequest.pull_request_number, branch: pullRequest.branch, status: "open" }
-      : existing,
+    existingPullRequest,
     pullRequestError,
     setPullRequestError,
     /** The write waiting on the reviewer's answer for the classes it would leave without a parent. */
@@ -1024,7 +1047,11 @@ export function useReviewSession({
     /** Classes the last pull request attempt left out for lacking a parent. */
     leftOutNeedsParent,
     refresh,
-  };
+  }), [
+    pair, summary, counts, matching, needsRenewalCount, isLoading, loadError, reload, busy, blocked, announcement, announce,
+    error, setError, superseded, headMoved, acknowledgeMove, actions, confirmation, cancel, bulkFailure, undoLabel,
+    undoUnavailable, clearUndo, next, pullRequest, existingPullRequest, pullRequestError, refresh,
+  ]);
 }
 
 export type ReviewSession = ReturnType<typeof useReviewSession>;

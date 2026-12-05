@@ -121,6 +121,8 @@ export interface CompareSummary {
   by_decision: DecisionCounts;
   entities_changed: number;
   total_changes: number;
+  /** Changes whose decision is stale or superseded; the client counts them itself when absent. */
+  needs_renewal?: number;
   pull_request?: ComparePullRequestRef | null;
 }
 
