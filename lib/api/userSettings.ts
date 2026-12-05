@@ -83,11 +83,14 @@ export const userSettingsApi = {
       headers: { Authorization: `Bearer ${token}` },
     }),
 
-  /** Search Zitadel users by username, email, or display name. */
-  searchUsers: (token: string, query: string, limit = 10) =>
+  /**
+   * Search Zitadel users by username, email, or display name. The API limits
+   * the search to a project's owner and admins and requires the project id.
+   */
+  searchUsers: (token: string, projectId: string, query: string, limit = 10) =>
     api.get<UserSearchResponse>("/api/v1/users/search", {
       headers: { Authorization: `Bearer ${token}` },
-      params: { q: query, limit },
+      params: { q: query, limit, project_id: projectId },
     }),
 
   /** List GitHub repos accessible via the stored PAT. */

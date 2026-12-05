@@ -1639,6 +1639,7 @@ export default function ProjectSettingsPage() {
                     onSelect={(userId) => setNewMemberUserId(userId)}
                     onClear={() => setNewMemberUserId("")}
                     token={session?.accessToken || ""}
+                    projectId={projectId}
                     disabled={isAddingMember}
                   />
                   <div className="flex items-center gap-3">
