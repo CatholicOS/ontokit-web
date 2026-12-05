@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { SessionProvider } from 'next-auth/react';
 import type { Session } from 'next-auth';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import ProjectSettingsPage from '@/app/projects/[id]/settings/page';
 import { ToastProvider } from '@/lib/context/ToastContext';
 import { memberQueryKeys } from '@/lib/hooks/useMembers';
@@ -12,6 +12,14 @@ const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => navigation, useParams: () => ({ id: 'project' }), usePathname: () => '/projects/project/settings', useSearchParams: () => new URLSearchParams() }));
 const session: Session = { user: { id: 'owner', name: 'Fixture Owner', email: 'fixture@example.invalid' }, accessToken: 'fixture-token', expires: '2099-01-01T00:00:00Z' };
 const project = { id: 'project', name: 'Fixture ontology', description: 'Original description', is_public: false, user_role: 'owner', owner_id: 'owner', member_count: 0, label_preferences: [], source_file_path: null, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' };
+// The API client retries a failed GET twice, after 1 s and 2 s. A page's load that began late in
+// the last test can still be retrying when the file ends, and its state update then runs with no
+// window. The file waits until requests have been quiet for longer than that retry chain.
+const RETRY_CHAIN_MS = 4_500;
+let lastRequestAt = 0;
+afterAll(async () => {
+  await vi.waitFor(() => { if (Date.now() - lastRequestAt < RETRY_CHAIN_MS) throw new Error('settings requests are still retrying'); }, { timeout: 15_000, interval: 100 });
+});
 function mount(options: { role?: string; exemplar?: boolean; superadmin?: boolean; loadStatus?: number; auth?: Session | null; withMember?: boolean; exemplarSource?: string; source?: boolean } = {}) {
   const initial = { ...project, source_file_path: options.source ? 'ontology.ttl' : null, exemplar_source_url: options.exemplarSource, user_role: options.role ?? 'owner', is_exemplar: options.exemplar ?? false, is_superadmin: options.superadmin ?? false };
   const member = { id: 'membership', user_id: 'editor', role: 'editor', can_self_merge_structural: false, user: { name: 'Fixture Editor', email: 'editor@example.invalid' } };
@@ -19,6 +27,7 @@ function mount(options: { role?: string; exemplar?: boolean; superadmin?: boolea
   class Socket extends EventTarget { static OPEN = 1; static CONNECTING = 0; readyState = 1; close = vi.fn(); }
   vi.stubGlobal('WebSocket', Socket);
   const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    lastRequestAt = Date.now();
     const path = new URL(String(input)).pathname;
     if (path.endsWith('/pr-party/me')) return jsonResponse({ is_reviewer: false });
     if (path.endsWith('/notifications')) return jsonResponse({ items: [], unread_count: 0 });
