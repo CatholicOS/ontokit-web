@@ -354,7 +354,7 @@ export function ReviewBar({ onHeightChange }: { onHeightChange?: (height: number
               <span className="md:hidden">Filters and actions</span>
               <span className="max-md:hidden">Filters</span>
             </DialogTitle>
-            <DialogDescription>Filters narrow Tree, List, and Previous and Next. Graph marks every change on the classes it draws. Bulk actions cover the changes the filters match.</DialogDescription>
+            <DialogDescription>Filters narrow Tree, List, and Previous and Next. Graph draws every change on the classes it shows and dims the changes outside the filters. Bulk actions cover the changes the filters match.</DialogDescription>
           </DialogHeader>
           <div className="space-y-3 md:hidden">
             <ViewSwitch view={state.view} onChange={(view) => { setFiltersOpen(false); review.setView(view); }} />

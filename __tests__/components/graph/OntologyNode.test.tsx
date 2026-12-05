@@ -232,4 +232,63 @@ describe("OntologyNode", () => {
     render(<OntologyNode {...makeProps({ review: { change: "added", total: 3, undecided: 3 } })} />);
     expect(screen.queryByTestId("graph-needs-parent")).toBeNull();
   });
+
+  describe("with review filters on", () => {
+    it("counts only the matching changes and says how many match", () => {
+      render(<OntologyNode {...makeProps({ review: { change: "changed", total: 5, undecided: 4, matching: { total: 2, undecided: 1 } } })} />);
+      const card = screen.getByRole("button");
+      expect(card.getAttribute("aria-label")).toBe("TestClass, changed in this draft, 4 of 5 changes undecided, 2 of 5 changes match the filters, 1 to decide");
+      expect(card.getAttribute("title")).toBe("TestClass: 2 of 5 changes match the filters, 1 to decide");
+      expect(card.textContent).toContain("1 to decide");
+      expect(card.dataset.filtered).toBe("partly");
+      expect(card.className).toContain("border-l-amber-500");
+    });
+
+    it.each(["added", "removed", "changed", "moved"] as const)("dims a %s class whose changes all sit outside the filters, and says so in words", (change) => {
+      render(<OntologyNode {...makeProps({ review: { change, total: 3, undecided: 2, matching: { total: 0, undecided: 0 } } })} />);
+      const card = screen.getByRole("button");
+      expect(card.getAttribute("aria-label")).toBe(`TestClass, ${change} in this draft, 2 of 3 changes undecided, filtered out: all 3 of its changes sit outside filters`);
+      expect(card.getAttribute("title")).toBe("TestClass: filtered out: all 3 of its changes sit outside filters");
+      expect(card.textContent).toContain("outside filters");
+      expect(card.textContent).not.toContain("to decide");
+      expect(card.dataset.filtered).toBe("out");
+      expect(card.dataset.change).toBe(change);
+      expect(card.className).toMatch(/border(-l)?-slate-500/);
+      expect(card.className).not.toMatch(/emerald|rose|amber-/);
+    });
+
+    it("shows a card as usual when the filters match every change on it", () => {
+      render(<OntologyNode {...makeProps({ review: { change: "changed", total: 3, undecided: 2, matching: { total: 3, undecided: 2 } } })} />);
+      const card = screen.getByRole("button");
+      expect(card.getAttribute("aria-label")).toBe("TestClass, changed in this draft, 2 of 3 changes undecided");
+      expect(card.getAttribute("title")).toBe("TestClass");
+      expect(card.dataset.filtered).toBeUndefined();
+      expect(card.textContent).toContain("2 to decide");
+    });
+
+    it("does not call a class all decided while changes outside the filters still wait", () => {
+      render(<OntologyNode {...makeProps({ review: { change: "changed", total: 3, undecided: 2, matching: { total: 1, undecided: 0 } } })} />);
+      expect(screen.getByRole("button").textContent).toContain("0 to decide");
+      expect(screen.getByRole("button").textContent).not.toContain("all decided");
+    });
+
+    it("keeps the Needs parent marker on a card dimmed for sitting outside the filters", () => {
+      render(<OntologyNode {...makeProps({ review: { change: "added", total: 3, undecided: 3, needsParent: true, matching: { total: 0, undecided: 0 } } })} />);
+      const card = screen.getByRole("button");
+      // The class still blocks the pull request, whatever the filters show.
+      expect(card.dataset.filtered).toBe("out");
+      expect(card.textContent).toContain("outside filters");
+      expect(screen.getByTestId("graph-needs-parent").textContent).toBe("Needs parent");
+      expect(screen.getByTestId("graph-needs-parent").className).toContain("text-amber-800");
+      expect(card.getAttribute("aria-label")).toBe("TestClass, added in this draft, 3 of 3 changes undecided, needs parent, filtered out: all 3 of its changes sit outside filters");
+    });
+
+    it("keeps the focus card saturated and swaps its ring when it sits outside the filters", () => {
+      render(<OntologyNode {...makeProps({ nodeType: "focus", review: { change: "added", total: 1, undecided: 1, matching: { total: 0, undecided: 0 } } })} />);
+      const card = screen.getByRole("button");
+      expect(card.className).toContain("bg-primary-700");
+      expect(card.className).toContain("ring-slate-300");
+      expect(card.getAttribute("aria-label")).toContain("filtered out: its 1 change sits outside filters");
+    });
+  });
 });

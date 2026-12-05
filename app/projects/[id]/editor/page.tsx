@@ -1597,7 +1597,7 @@ export default function EditorPage() {
                 </div>
 
                 {/* Branch Selector */}
-                <BranchSelector onBranchChange={handleBranchChange} canCreateBranch={canEdit} readOnly={!hasValidAccess} requestedBranch={reviewBranch} />
+                <BranchSelector onBranchChange={handleBranchChange} canCreateBranch={canEdit} readOnly={!hasValidAccess} requestedBranch={reviewBranch} lockedReason={reviewActive ? "Exit review to switch branches" : undefined} />
               </div>
 
               {/* Share */}

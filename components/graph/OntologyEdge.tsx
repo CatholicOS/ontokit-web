@@ -19,6 +19,8 @@ export interface OntologyEdgeData {
   label?: string;
   /** Review mode: the draft adds or removes this link. */
   change?: "added" | "removed";
+  /** Review filters are on and match none of the changes behind this link. */
+  outsideFilters?: boolean;
   /** Path, label box and arrowhead from the lineage layout. */
   geometry?: EdgeGeometry;
 }
@@ -107,6 +109,18 @@ export const EDGE_CHANGE_STYLES: Record<"added" | "removed", {
   },
 };
 
+/**
+ * Review filters are on and exclude the change behind a link: the link keeps its
+ * weight, dash pattern, and plus or minus sign, and gives up its hue. Slate-500
+ * holds 3:1 against the canvas in both themes.
+ */
+export const EDGE_OUTSIDE_FILTER_STYLE = {
+  stroke: "stroke-slate-500! dark:stroke-slate-500!",
+  fill: "fill-slate-500 dark:fill-slate-500",
+  text: "text-slate-600 dark:text-slate-400",
+  border: "border-slate-400 dark:border-slate-600",
+};
+
 export const OntologyEdge = memo(function OntologyEdge({
   id,
   sourceX,
@@ -120,7 +134,16 @@ export const OntologyEdge = memo(function OntologyEdge({
   const [hovered, setHovered] = useState(false);
   const edgeType = data?.edgeType ?? "subClassOf";
   const change = data?.change;
-  const style = change ? EDGE_CHANGE_STYLES[change] : EDGE_STYLES[edgeType];
+  const outside = !!change && !!data?.outsideFilters;
+  const typeStyle = change ? EDGE_CHANGE_STYLES[change] : EDGE_STYLES[edgeType];
+  const style = outside
+    ? {
+      ...typeStyle,
+      ...EDGE_OUTSIDE_FILTER_STYLE,
+      text: cn(EDGE_OUTSIDE_FILTER_STYLE.text, change === "removed" && "line-through"),
+      border: cn(EDGE_OUTSIDE_FILTER_STYLE.border, change === "removed" && "border-dashed"),
+    }
+    : typeStyle;
   const width = change ? EDGE_CHANGE_STYLES[change].width : 1.75;
   const geometry = data?.geometry;
   const text = geometry?.label.text ?? edgeLabel({ edgeType, label: data?.label, change });
@@ -166,6 +189,7 @@ export const OntologyEdge = memo(function OntologyEdge({
         <div
           data-edge-label={edgeType}
           data-edge-change={change}
+          data-edge-filtered={outside ? "out" : undefined}
           className={cn(
             "pointer-events-none absolute flex h-[22px] items-center whitespace-nowrap rounded-full border bg-white px-2 text-[12px] font-medium leading-none dark:bg-slate-900",
             style.text,
