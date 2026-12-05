@@ -13,6 +13,11 @@ export interface GraphNodeReview {
   /** Changes on the class, and how many still wait for a decision. */
   total: number;
   undecided: number;
+  /**
+   * Set only while review filters are on: how many of those changes the filters match.
+   * A class with `matching.total === 0` sits outside the filters and draws dimmed.
+   */
+  matching?: { total: number; undecided: number };
 }
 
 export interface OntologyGraphNode {
@@ -35,6 +40,8 @@ export interface OntologyGraphEdge {
   label?: string;
   /** Set only in review mode: the draft adds or removes this link. */
   change?: "added" | "removed";
+  /** Review filters are on and match none of the changes behind this link; it draws dimmed. */
+  outsideFilters?: boolean;
 }
 
 export interface GraphData {

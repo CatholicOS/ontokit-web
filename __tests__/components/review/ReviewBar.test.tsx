@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReviewBar } from "@/components/review/ReviewBar";
-import { ReviewModeProvider, useReviewMode, type ReviewActions } from "@/components/review/ReviewModeProvider";
+import { ReviewModeProvider, exitBranch, useReviewMode, type ReviewActions } from "@/components/review/ReviewModeProvider";
 import { createFixtureBackend, type FixtureBackend } from "@/lib/compare/fixtureBackend";
 import { COMPARE_DEMO_BASE, COMPARE_DEMO_HEAD, buildDemoHierarchy, buildDemoItems } from "@/lib/compare/fixtures";
 import { reviewHref } from "@/lib/review/reviewUrl";
@@ -35,6 +35,8 @@ vi.mock("next/navigation", () => ({
     return new URLSearchParams(search);
   },
 }));
+const branches = vi.hoisted(() => ({ defaultBranch: undefined as string | undefined }));
+vi.mock("@/lib/context/BranchContext", () => ({ useDefaultBranch: () => branches.defaultBranch }));
 vi.mock("@/lib/hooks/useCompare", async (original) => ({
   ...(await original<typeof import("@/lib/hooks/useCompare")>()),
   useCompareBackend: () => held.backend,
@@ -91,6 +93,7 @@ beforeEach(() => {
   held.backend = fixture;
   switched = [];
   navigated = [];
+  branches.defaultBranch = undefined;
   nav.state.search = "";
   nav.state.pushed = [];
   window.localStorage.clear();
@@ -130,6 +133,54 @@ describe("review bar", () => {
     expect(switched).toEqual([COMPARE_DEMO_HEAD, "main"]);
     expect(params().get("branch")).toBe("main");
     expect([...params().keys()]).toEqual(["branch"]);
+  });
+
+  it("lands on the default branch when Exit follows a copied link that opened on the draft", async () => {
+    branches.defaultBranch = "main";
+    // A copied review link already carries the draft as its branch, so entry switches nothing.
+    open(`branch=${encodeURIComponent(COMPARE_DEMO_HEAD)}&${reviewSearch()}`, { branch: COMPARE_DEMO_HEAD });
+    fireEvent.click(await screen.findByRole("button", { name: "Exit review" }));
+    await waitFor(() => expect(screen.queryByTestId("review-bar")).toBeNull());
+    expect(switched).toEqual(["main"]);
+    expect(params().get("branch")).toBe("main");
+    expect([...params().keys()]).toEqual(["branch"]);
+    expect(window.sessionStorage.getItem("ontokit:review:prior-branch:compare-demo")).toBeNull();
+  });
+
+  it("restores the branch the reviewer came from, not the default, when it is known", async () => {
+    branches.defaultBranch = "main";
+    window.sessionStorage.setItem("ontokit:review:prior-branch:compare-demo", "feature/terms");
+    open(`branch=${encodeURIComponent(COMPARE_DEMO_HEAD)}&${reviewSearch()}`, { branch: COMPARE_DEMO_HEAD });
+    fireEvent.click(await screen.findByRole("button", { name: "Exit review" }));
+    await waitFor(() => expect(screen.queryByTestId("review-bar")).toBeNull());
+    expect(switched).toEqual(["feature/terms"]);
+    expect(params().get("branch")).toBe("feature/terms");
+  });
+
+  it("stays put on Exit from a copied link until the default branch is known", async () => {
+    open(`branch=${encodeURIComponent(COMPARE_DEMO_HEAD)}&${reviewSearch()}`, { branch: COMPARE_DEMO_HEAD });
+    fireEvent.click(await screen.findByRole("button", { name: "Exit review" }));
+    await waitFor(() => expect(screen.queryByTestId("review-bar")).toBeNull());
+    expect(switched).toEqual([]);
+    expect(params().get("branch")).toBe(COMPARE_DEMO_HEAD);
+  });
+
+  it("picks the Exit branch: the prior branch, else the default when the editor sits on the draft", () => {
+    const head = COMPARE_DEMO_HEAD;
+    expect(exitBranch({ prior: "feature/terms", activeBranch: head, head, defaultBranch: "main" })).toBe("feature/terms");
+    expect(exitBranch({ prior: undefined, activeBranch: head, head, defaultBranch: "main" })).toBe("main");
+    expect(exitBranch({ prior: undefined, activeBranch: head, head, defaultBranch: undefined })).toBeUndefined();
+    // Entry was held (unsaved drafts): the editor never left its branch, so Exit moves nothing.
+    expect(exitBranch({ prior: undefined, activeBranch: "feature/terms", head, defaultBranch: "main" })).toBeUndefined();
+    // A draft that is itself the default branch has nowhere else to go.
+    expect(exitBranch({ prior: undefined, activeBranch: head, head, defaultBranch: head })).toBeUndefined();
+  });
+
+  it("says in the Filters dialog that the Graph dims what the filters exclude", async () => {
+    open(reviewSearch({ ...pair, filters: { language: ["es"] } }));
+    const bar = await screen.findByRole("region", { name: "Review" });
+    fireEvent.click(within(bar).getAllByRole("button", { name: /Filters/ })[0]);
+    expect(await screen.findByText("Filters narrow Tree, List, and Previous and Next. Graph draws every change on the classes it shows and dims the changes outside the filters. Bulk actions cover the changes the filters match.")).toBeTruthy();
   });
 
   it("writes the view to the URL for Graph and hands List to the compare page with the filters", async () => {

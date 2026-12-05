@@ -20,16 +20,16 @@ function demoGraph(iri: string, side: "base" | "head"): GraphData | null {
   };
 }
 
-interface FlowNode { id: string; type?: string; data: { label: string; review?: { change: string }; onNavigate?: (iri: string) => void } }
-interface FlowEdge { id: string; data: { change?: string; edgeType: string } }
+interface FlowNode { id: string; type?: string; data: { label: string; review?: { change: string; matching?: { total: number; undecided: number } }; onNavigate?: (iri: string) => void } }
+interface FlowEdge { id: string; data: { change?: string; edgeType: string; outsideFilters?: boolean } }
 vi.mock("@xyflow/react", () => ({
   ReactFlow: ({ nodes, edges, children }: { nodes: FlowNode[]; edges: FlowEdge[]; children?: React.ReactNode }) => (
     <div>
       {children}
       {nodes.filter((node) => node.type === "ontology").map((node) => (
-        <button key={node.id} data-change={node.data.review?.change ?? "none"} onClick={() => node.data.onNavigate?.(node.id)}>{node.data.label}</button>
+        <button key={node.id} data-change={node.data.review?.change ?? "none"} data-matching={node.data.review?.matching?.total} onClick={() => node.data.onNavigate?.(node.id)}>{node.data.label}</button>
       ))}
-      {edges.map((edge) => <span key={edge.id} data-testid="edge" data-change={edge.data.change ?? "none"}>{edge.id}</span>)}
+      {edges.map((edge) => <span key={edge.id} data-testid="edge" data-change={edge.data.change ?? "none"} data-outside={edge.data.outsideFilters ? "yes" : "no"}>{edge.id}</span>)}
     </div>
   ),
   MiniMap: () => <div data-testid="minimap" />,
@@ -125,6 +125,64 @@ describe("graph in review mode", () => {
     expect(screen.queryByRole("button", { name: "Landlord" })).toBeNull();
     fireEvent.click(toggle);
     await waitFor(() => expect(screen.getByRole("button", { name: "Landlord" }).dataset.change).toBe("changed"));
+  });
+
+  describe("with review filters on", () => {
+    const filterBy = (filters: Record<string, string[]>) => {
+      const value = review.value as { backend: ReturnType<typeof createFixtureBackend> };
+      const compare = vi.spyOn(value.backend, "compare");
+      review.value = { ...value, hasFilters: true, state: { base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD, filters } };
+      return compare;
+    };
+
+    it("draws every change and dims the classes and links the filters exclude", async () => {
+      const compare = filterBy({ language: ["es"] });
+      open("Lease");
+      const lease = await screen.findByRole("button", { name: "Lease" });
+      await waitFor(() => expect(lease.dataset.matching).toBe("1"));
+      const added = screen.getByRole("button", { name: "Rent escalation clause" });
+      expect(added.dataset.change).toBe("added");
+      expect(added.dataset.matching).toBe("0");
+      const links = screen.getAllByTestId("edge").filter((edge) => edge.dataset.change === "added");
+      expect(links).toHaveLength(2);
+      expect(links.every((edge) => edge.dataset.outside === "yes")).toBe(true);
+      expect(screen.getAllByTestId("edge").filter((edge) => edge.dataset.change === "none").every((edge) => edge.dataset.outside === "no")).toBe(true);
+      expect(screen.getByTestId("graph-filter-note").textContent).toBe("Dimmed: outside filters");
+      expect(screen.getByText(/Rent escalation clause subclass of Lease \(added in this draft, outside filters\)/)).toBeTruthy();
+      // The filtered read is bounded by the classes on the canvas: every call names them.
+      const filteredReads = compare.mock.calls.filter(([query]) => (query.language ?? []).length > 0);
+      expect(filteredReads.length).toBeGreaterThan(0);
+      expect(filteredReads.every(([query]) => (query.entity ?? []).length > 0 && (query.entity ?? []).length <= 50)).toBe(true);
+    });
+
+    it("dims nothing and shows no note while no filter is on", async () => {
+      open("Lease");
+      const lease = await screen.findByRole("button", { name: "Lease" });
+      await waitFor(() => expect(lease.dataset.change).toBe("changed"));
+      expect(lease.dataset.matching).toBeUndefined();
+      expect(screen.getAllByTestId("edge").every((edge) => edge.dataset.outside === "no")).toBe(true);
+      expect(screen.queryByTestId("graph-filter-note")).toBeNull();
+    });
+
+    it("says so, and dims nothing, when the filtered read fails", async () => {
+      filterBy({ language: ["es"] });
+      const value = review.value as { backend: ReturnType<typeof createFixtureBackend> };
+      const compare: typeof value.backend.compare = (query) =>
+        ((query.language ?? []).length > 0 ? Promise.reject(new Error("offline")) : value.backend.compare(query));
+      review.value = { ...value, backend: { ...value.backend, compare } };
+      open("Lease");
+      expect((await screen.findByTestId("graph-filter-note")).textContent).toBe("Filters could not load for this graph, so nothing is dimmed");
+      expect(screen.getByRole("button", { name: "Lease" }).dataset.matching).toBeUndefined();
+    });
+
+    it("dims a sibling the filters exclude once the Siblings switch is on", async () => {
+      filterBy({ change_type: ["annotation_added"], language: ["en"], origin: ["human"] });
+      siblings.entries = [{ id: `${ns}Landlord`, label: "Landlord", parentId: `${ns}Party` }, { id: `${ns}Tenant`, label: "Tenant", parentId: `${ns}Party` }];
+      open("Tenant");
+      fireEvent.click(await screen.findByRole("switch", { name: /^Siblings/ }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Landlord" }).dataset.matching).toBe("0"));
+      expect(screen.getByRole("button", { name: "Landlord" }).dataset.change).toBe("changed");
+    });
   });
 
   it("draws the graph as loaded outside review, with no review reads", () => {
