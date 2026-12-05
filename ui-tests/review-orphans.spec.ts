@@ -124,7 +124,8 @@ async function enter(page: Page, baseURL: string | undefined, project: string, e
   };
   const open = async (name: string) => {
     await expandAll();
-    await tree.getByRole("treeitem", { name: new RegExp(`^${name},`) }).first().click();
+    // The row's accessible name is its aria-label: the class label, then its marks and counts.
+    await tree.locator(`[role="treeitem"][aria-label^="${name},"]`).first().click();
     await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
   };
   const shot = async (name: string) => {
