@@ -248,6 +248,7 @@ test("reviews in the detail pane: changes sit in the entity's own sections", asy
   }, { timeout: 30_000 }).toBe(0);
   const open = async (name: string) => {
     if (phone && !(await tree.isVisible())) await page.getByRole("button", { name: "Classes", exact: true }).click();
+    // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- name is a class label written in this spec, never input
     await tree.getByRole("treeitem", { name: new RegExp(`^${name},`) }).first().click();
     await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
   };

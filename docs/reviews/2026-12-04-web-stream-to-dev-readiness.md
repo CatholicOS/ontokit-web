@@ -9,7 +9,7 @@ carried by the branch `release/1120-stream-to-dev-1204`.
 `db3ca203`. Merge after these hold:
 
 1. The API stream (ontokit-api pull request 95) sits on API `dev`. This web
-   needs its compare, changes, and graph routes.
+   needs its compare, changes, and graph routes. Met on 2026-12-05.
 2. The three stream pull requests listed under "Still to land" have merged
    into `drain/1120-integration`, this branch has taken them, and the gates
    have run again on the new head.
@@ -47,6 +47,22 @@ CI runs no Playwright job; the browser suite above runs locally only. The
 locally; Actions runs it on the pull request. The Docker image was built
 before the two small accessibility and Compare-link commits; Actions rebuilds
 it on the head.
+
+### GitHub Actions on the pull request
+
+On head `613e5b49`, `build`, `lint`, `test`, `type-check`, `e2e-unit`,
+`docker-build`, and both `docker-auth-smoke` jobs passed. `scan` (Semgrep,
+a required check) failed with two blocking findings of one rule,
+`detect-non-literal-regexp`, in two browser specs: each builds a pattern
+from a class label written in the spec. Pull requests into the stream branch
+never ran Semgrep, which runs only for `dev`, so the stream carried them
+unseen. This branch now marks both lines with the repository's `nosemgrep`
+form and a reason.
+
+- **One more is coming:** stream pull request 100 added a third pattern of
+  the same kind in `ui-tests/review-mode.spec.ts` (built from the `HEAD`
+  constant). It will fail `scan` when the stream merges into this branch,
+  and needs the same one-line mark.
 
 ## Build and bundle
 
@@ -257,7 +273,7 @@ if the API rollback requires it, and only from the backup plan in step 1.
 | Pull request | Subject | State |
 | --- | --- | --- |
 | 98 | Ask what happens to children before rejecting their parent; null-safe compare and review consumers | open |
-| 100 | Dim graph changes outside the filters; Exit from a copied link goes to the default branch | open |
+| 100 | Dim graph changes outside the filters; Exit from a copied link goes to the default branch | merged into the stream on 2026-12-05; not yet in this branch |
 | not yet opened | Real-API browser coverage for properties and individuals | pending |
 
 After they merge, merge `drain/1120-integration` into this branch, rerun the
