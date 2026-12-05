@@ -270,7 +270,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
       onDoubleClick={handleDoubleClick}
       onPointerEnter={isOver && isDndEnabled ? () => onDragEnterNode?.(node.iri) : undefined}
       onPointerLeave={isDndEnabled && dragState?.isDragActive ? onDragLeaveNode : undefined}
-      aria-label={review ? reviewRowLabel(node.label, review, isBranch) : marker ? `${node.label}, ${changeLabel}` : undefined}
+      aria-label={review ? reviewRowLabel(node.label, review, isBranch, noun) : marker ? `${node.label}, ${changeLabel}` : undefined}
       data-review-ghost={review?.ghost || undefined}
       aria-selected={isSelected}
       aria-expanded={hasChildren ? node.isExpanded : undefined}
@@ -338,7 +338,7 @@ export const EntityTreeNodeRow = memo(function EntityTreeNodeRow({
         </button>
       )}
 
-      {review && <ReviewCount info={review} hasChildren={isBranch} />}
+      {review && <ReviewCount info={review} hasChildren={isBranch} noun={noun} />}
 
       {marker && !review && (
         <Tooltip content={changeLabel}>

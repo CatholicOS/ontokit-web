@@ -36,6 +36,7 @@ const PREFIXES: Array<[string, string]> = [
   ["http://www.w3.org/1999/02/22-rdf-syntax-ns#", "rdf:"],
   ["http://www.w3.org/2002/07/owl#", "owl:"],
   ["http://www.w3.org/2004/02/skos/core#", "skos:"],
+  ["http://www.w3.org/2001/XMLSchema#", "xsd:"],
   ["http://purl.org/dc/terms/", "dcterms:"],
 ];
 
@@ -163,4 +164,15 @@ export function confirmationCopy(confirmation: {
     lines.push(`${countLabel(preview.multi_parent_entities, "class", "classes")} here also ${preview.multi_parent_entities === 1 ? "sits" : "sit"} under another parent.`);
   }
   return { title: `${verb} ${countLabel(total, "change")}?`, lines, confirmLabel: `${verb} ${countLabel(total, "change")}`, total };
+}
+
+/** Review's Graph view with a property or an individual in hand: the graph draws classes only, and says so. */
+export function graphOffClassesMessage(kind: "property" | "individual", label: string | undefined) {
+  const noun = kind === "property" ? "a property" : "an individual";
+  return {
+    title: "Graph draws classes",
+    body: label
+      ? `${label} is ${noun}, so it has no class graph. Its changes show beside this pane. Open Classes to draw a class.`
+      : `Select ${noun} in the list to see its changes here, or open Classes to draw a class.`,
+  };
 }
