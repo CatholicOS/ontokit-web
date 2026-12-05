@@ -23,7 +23,11 @@ import {
   type DecisionMark,
   type DecisionPreview,
   type DecisionPreviewRequest,
+  type DecisionResult,
+  type DecisionWriteOptions,
   type NormalizedCompareFilters,
+  type Orphan,
+  type OrphanCascade,
   type PreviewClosureMember,
   type StoredDecision,
 } from "@/lib/api/compare";
@@ -34,10 +38,13 @@ import {
   COMPARE_DEMO_BASE,
   COMPARE_DEMO_HEAD,
   COMPARE_DEMO_LARGE_PROJECT_ID,
+  COMPARE_DEMO_ORPHANS_PROJECT_ID,
   COMPARE_DEMO_PROJECT_ID,
   buildDemoHierarchy,
   buildDemoItems,
   buildLargeItems,
+  buildOrphanDemoHierarchy,
+  buildOrphanDemoItems,
   demoRevisionFor,
   type FixtureNode,
 } from "./fixtures";
@@ -49,7 +56,9 @@ import {
  * subtree included), cursor paging, the pruned tree with roll-up counts, review
  * order, decision preview with dependency and move closure, the undecided-only
  * bulk default with its overwrite guard, per-change decision state, supersede on
- * revise, and a 409 when a caller writes against refs that moved.
+ * revise, a 409 when a caller writes against refs that moved, and the orphan
+ * policies: a write that would leave a class without a parent answers 409
+ * `orphans_need_decision` until the caller names what happens to it.
  */
 
 interface Options {
@@ -65,11 +74,14 @@ export interface FixtureBackend extends CompareBackend {
   requestRevision: NonNullable<CompareBackend["requestRevision"]>;
   /** Test hook: commit a new value for one change to the head outside revise, as another editor would. */
   editHead(changeId: string, value: string): CompareItem;
+  /** Test hook: the next `reparent` write fails as a draft write would (503), storing nothing. */
+  failNextReparent(): void;
 }
 
 type Mark = StoredDecision & { fingerprint: string };
 type Viewed = CompareItem;
 
+const SUBCLASS_OF = "http://www.w3.org/2000/01/rdf-schema#subClassOf";
 const CHANGE_ORDER = new Map(COMPARE_CHANGE_TYPES.map((type, index) => [type, index]));
 const GHOST = "ghost:";
 
@@ -122,8 +134,11 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       || left.entity.iri.localeCompare(right.entity.iri)
       || (CHANGE_ORDER.get(left.change_type) ?? 0) - (CHANGE_ORDER.get(right.change_type) ?? 0)
       || (left.language ?? "").localeCompare(right.language ?? ""));
-  const nodes = new Map((hierarchy ?? deriveHierarchy(items)).map((node) => [node.iri, node]));
+  const nodes = new Map((hierarchy ?? deriveHierarchy(items)).map((node) => [node.iri, { ...node, base: node.base && [...node.base], head: node.head && [...node.head] }]));
   const marks = new Map<string, Mark>();
+  /** Classes a `leave_undecided` write flagged; the flag shows only while the class still lacks a parent. */
+  const flagged = new Set<string>();
+  let reparentFails = false;
   let headRevision = 1;
   let revisionRound = 0;
   let openPullRequest: (ComparePullRequestRef & { applied: number; commit_sha: string }) | undefined;
@@ -235,11 +250,230 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
     const mark = marks.get(entry.change_id);
     const replaced = [...supersededBy.get(entry.change_id) ?? []][0];
     const supersedes = replaced ? { change_id: replaced.change_id, decision: replaced.decision, edited_value: replaced.edited_value } : undefined;
-    if (!mark) return supersedes ? { ...entry, supersedes } : entry;
+    const flag = needsParent(entry.entity.iri) ? { needs_parent: true } : {};
+    if (!mark) return supersedes || flag.needs_parent ? { ...entry, ...(supersedes ? { supersedes } : {}), ...flag } : entry;
     const { decision, edited_value, comment, user_id, updated_at } = mark;
-    return { ...entry, ...(supersedes ? { supersedes } : {}), decision: { decision, edited_value, comment, user_id, updated_at, state: stateOf(mark) } };
+    return { ...entry, ...(supersedes ? { supersedes } : {}), ...flag, decision: { decision, edited_value, comment, user_id, updated_at, state: stateOf(mark) } };
   }
   const supersededBy = new Map<string, Set<Mark>>();
+
+  // ---- Orphans: classes a decision leaves without a parent ----------------
+
+  const rejectedNow = (id: string) => {
+    const mark = marks.get(id);
+    return !!mark && mark.decision === "rejected" && !mark.superseded_by;
+  };
+  const acceptedNow = (id: string) => {
+    const mark = marks.get(id);
+    return !!mark && mark.decision === "accepted" && !mark.superseded_by;
+  };
+  const declarationOf = (iri: string) => structure().byEntity.get(iri)?.find((item) => item.change_type === "entity_added");
+  const linkOf = (iri: string, parent: string) =>
+    structure().byEntity.get(iri)?.find((item) => item.change_type === "parent_added" && item.after?.value === parent);
+
+  /**
+   * The parents a class keeps. `rejected` says which changes count as rejected.
+   * With `accepted`, a draft link counts only once it is accepted: the rule for
+   * what would reach the pull request.
+   */
+  function survivingParents(iri: string, rejected: (id: string) => boolean, accepted?: (id: string) => boolean) {
+    return (nodes.get(iri)?.head ?? []).filter((parent) => {
+      const target = nodes.get(parent);
+      if (!target || target.head === null) return false;
+      const declared = declarationOf(parent);
+      if (declared && rejected(declared.change_id)) return false;
+      const link = linkOf(iri, parent);
+      if (!link) return true;
+      return accepted ? accepted(link.change_id) : !rejected(link.change_id);
+    });
+  }
+
+  /** A flag stands while the class is still in the draft, undismissed, and without a parent. */
+  function needsParent(iri: string) {
+    if (!flagged.has(iri)) return false;
+    const declared = declarationOf(iri);
+    return !(declared && rejectedNow(declared.change_id)) && survivingParents(iri, rejectedNow).length === 0;
+  }
+
+  function classDescendants(iri: string) {
+    const seen = descendants(iri);
+    seen.delete(iri);
+    return [...seen].filter((key) => !key.startsWith(GHOST));
+  }
+
+  /** Classes the planned write would strand. An accept strands a class whose every parent was rejected away. */
+  function orphansOf(decision: CompareDecision, planned: Viewed[]): Orphan[] {
+    if (decision === "pending") return [];
+    const ids = new Set(planned.map(({ change_id }) => change_id));
+    const rejected = (id: string) => (decision === "rejected" && ids.has(id)) || (rejectedNow(id) && !(decision === "accepted" && ids.has(id)));
+    const accepted = (id: string) => (decision === "accepted" && ids.has(id)) || (acceptedNow(id) && !ids.has(id));
+    const gone = (iri: string) => {
+      const declared = declarationOf(iri);
+      return !!declared && rejected(declared.change_id);
+    };
+    const found: string[] = [];
+    if (decision === "rejected") {
+      for (const node of nodes.values()) {
+        if (node.kind !== "class" || !node.head?.length || gone(node.iri)) continue;
+        // As the API: a class is stranded when its parent class goes, or when its own last parent link is rejected.
+        // Rejecting a move as a unit restores the base placement, so the class keeps a parent.
+        const restored = (structure().byEntity.get(node.iri) ?? []).some((item) =>
+          item.change_type === "parent_removed" && rejected(item.change_id) && !!item.before && !gone(item.before.value));
+        if (restored) continue;
+        if (survivingParents(node.iri, rejectedNow).length > 0 && survivingParents(node.iri, rejected).length === 0) found.push(node.iri);
+      }
+    } else {
+      for (const iri of new Set(planned.map(({ entity }) => entity.iri))) {
+        const node = nodes.get(iri);
+        if (node?.kind !== "class" || !node.head?.length || gone(iri)) continue;
+        // Only a rejected parent class strands an accepted class; a link that waits for its own decision does not.
+        if (node.head.every((parent) => gone(parent)) && survivingParents(iri, rejected, accepted).length === 0) found.push(iri);
+      }
+    }
+    return found.sort((left, right) => labelOf(left).localeCompare(labelOf(right))).map((iri): Orphan => {
+      const node = nodes.get(iri)!;
+      const suggestions = new Map<string, Orphan["suggested_parents"][number]>();
+      const offer = (parent: string, reason: string) => {
+        const target = nodes.get(parent);
+        if (!target || target.head === null || parent === iri || suggestions.has(parent) || gone(parent)) return;
+        suggestions.set(parent, { iri: parent, label: target.label, reason });
+      };
+      for (const lost of [...(node.head ?? [])].sort()) {
+        const link = linkOf(iri, lost);
+        if (!gone(lost) && !(link && rejected(link.change_id))) continue;
+        for (const above of [...(nodes.get(lost)?.head ?? [])].sort()) offer(above, "parent of the rejected class");
+      }
+      for (const parent of [...(node.base ?? [])].sort()) offer(parent, "parent in the base ontology");
+      return {
+        iri, label: node.label,
+        change_ids: (structure().byEntity.get(iri) ?? []).map(({ change_id }) => change_id),
+        added_in_draft: node.base === null,
+        descendant_count: classDescendants(iri).length,
+        surviving_parents: [],
+        suggested_parents: [...suggestions.values()],
+      };
+    });
+  }
+
+  /** The changes `reject_descendants` would add to a planned rejection, and the decisions among them it would overturn. */
+  function cascadeItems(orphans: Orphan[], planned: Viewed[]) {
+    const taken = new Set(planned.map(({ change_id }) => change_id));
+    const found: CompareItem[] = [];
+    for (const orphan of orphans) {
+      if (!orphan.added_in_draft) continue;
+      for (const iri of [orphan.iri, ...classDescendants(orphan.iri).filter((inner) => nodes.get(inner)?.base === null)]) {
+        for (const item of structure().byEntity.get(iri) ?? []) {
+          if (taken.has(item.change_id) || rejectedNow(item.change_id)) continue;
+          taken.add(item.change_id);
+          found.push(item);
+        }
+      }
+    }
+    return found;
+  }
+  function cascadeOf(decision: CompareDecision, orphans: Orphan[], planned: Viewed[]): OrphanCascade | undefined {
+    // As the API: no cascade for an acceptance, or when an orphan is a class the ontology already holds.
+    if (decision !== "rejected" || !orphans.length || orphans.some((orphan) => !orphan.added_in_draft)) return undefined;
+    const items = cascadeItems(orphans, planned);
+    return { changes: items.length, will_overwrite: { accepted: items.filter((item) => acceptedNow(item.change_id)).length, rejected: 0 } };
+  }
+
+  const orphanConflict = (orphans: Orphan[], cascade?: OrphanCascade) => apiError(409, { code: "orphans_need_decision", orphans, ...(cascade ? { cascade } : {}) });
+  const invalidParent = (message: string) => apiError(422, { code: "invalid_orphan_parent", message });
+
+  /**
+   * Carry out the caller's policy for the orphans a planned write leaves. Returns the extra
+   * marks to store with the write and, for `reparent`, a step that commits the new links.
+   */
+  function resolveOrphans(decision: CompareDecision, planned: Viewed[], options: DecisionWriteOptions | undefined) {
+    const orphans = orphansOf(decision, planned);
+    const none = { extra: [] as DecisionMark[], commit: undefined as (() => number) | undefined };
+    if (options?.orphan_parent !== undefined && options.orphan_policy !== "reparent") throw badRequest("orphan_parent needs orphan_policy reparent.");
+    if (!orphans.length) return none;
+    const policy = options?.orphan_policy;
+    if (!policy || (decision === "accepted" && policy !== "reparent")) throw orphanConflict(orphans, cascadeOf(decision, orphans, planned));
+    const taken = new Set(planned.map(({ change_id }) => change_id));
+    const extra: DecisionMark[] = [];
+    const add = (item: CompareItem | undefined, mark: CompareDecision) => {
+      if (!item || taken.has(item.change_id)) return;
+      taken.add(item.change_id);
+      extra.push({ change_id: item.change_id, decision: mark });
+    };
+    if (policy === "reject_descendants") {
+      const existing = orphans.filter((orphan) => !orphan.added_in_draft);
+      if (existing.length) throw orphanConflict(existing);
+      const cascade = cascadeItems(orphans, planned);
+      // Overturning an acceptance the reviewer already made needs their say-so.
+      const overturned = cascade.filter((item) => acceptedNow(item.change_id)).length;
+      if (overturned && !options?.overwrite) throw apiError(409, {
+        code: "count_mismatch", will_overwrite: 0,
+        cascade: { changes: cascade.length, will_overwrite: { accepted: overturned, rejected: 0 } },
+      });
+      for (const item of cascade) add(item, "rejected");
+      return { extra, commit: undefined };
+    }
+    if (policy === "leave_undecided") {
+      for (const orphan of orphans) {
+        for (const item of structure().byEntity.get(orphan.iri) ?? []) if (acceptedNow(item.change_id)) add(item, "pending");
+      }
+      return { extra, commit: () => { for (const orphan of orphans) flagged.add(orphan.iri); return 0; } };
+    }
+    const targets = orphans.map((orphan) => {
+      const parent = options?.orphan_parent ?? orphan.suggested_parents[0]?.iri;
+      if (!parent) throw invalidParent(`Choose a parent for ${orphan.label}.`);
+      const target = nodes.get(parent);
+      const declared = declarationOf(parent);
+      if (!target || target.kind !== "class" || target.head === null || (declared && (rejectedNow(declared.change_id) || planned.some((entry) => decision === "rejected" && entry.change_id === declared.change_id)))) {
+        throw invalidParent("The parent must be a class that stays in the ontology.");
+      }
+      if (parent === orphan.iri || classDescendants(orphan.iri).includes(parent)) throw invalidParent(`${target.label} sits under ${orphan.label}, so it cannot be its parent.`);
+      return { orphan, parent };
+    });
+    if (reparentFails) {
+      reparentFails = false;
+      throw apiError(503, "The draft could not be reparented; try again");
+    }
+    for (const { orphan } of targets) if (orphan.added_in_draft) add(declarationOf(orphan.iri), "accepted");
+    return {
+      extra,
+      commit: () => {
+        // The new link is a human change on the draft, accepted as it lands.
+        const links: CompareItem[] = [];
+        for (const { orphan, parent } of targets) {
+          const node = nodes.get(orphan.iri)!;
+          const declared = declarationOf(orphan.iri);
+          const existing = linkOf(orphan.iri, parent);
+          if (existing) { links.push(existing); continue; }
+          node.head = [...(node.head ?? []), parent];
+          links.push({
+            change_id: changeId(orphan.iri, "parent_added", SUBCLASS_OF, null, parent),
+            entity: { iri: orphan.iri, type: "class", label: orphan.label },
+            change_type: "parent_added", property: SUBCLASS_OF, language: null, before: null,
+            after: { kind: "iri", value: parent, language: null, datatype: null },
+            origin: "human", batch_id: null, decision: null,
+            depends_on: declared?.change_id ?? null, ...(declared ? { depends_on_ids: [declared.change_id] } : {}),
+          });
+          flagged.delete(orphan.iri);
+        }
+        const known = new Set(dataset.map(({ change_id }) => change_id));
+        dataset = [...dataset, ...links.filter(({ change_id }) => !known.has(change_id))];
+        headRevision += 1;
+        return store(links.map(({ change_id }) => ({ change_id, decision: "accepted" as const })));
+      },
+    };
+  }
+
+  /** Store a write with its orphan policy applied; a `reparent` moves the head and reports it. */
+  function commit(changes: DecisionMark[], closureCount: number, resolved: ReturnType<typeof resolveOrphans>): DecisionResult {
+    const updated = store([...changes, ...resolved.extra]);
+    const before = headRevision;
+    const links = resolved.commit?.() ?? 0;
+    return {
+      updated: updated + links,
+      closure_applied: closureCount + resolved.extra.length + links,
+      ...(headRevision !== before ? { head_sha: headSha() } : {}),
+    };
+  }
 
   const isUndecided = (entry: Viewed) => !entry.decision || entry.decision.decision === "pending";
   /** A decision counts only while its mark is current. */
@@ -350,6 +584,8 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
     for (const entry of selected) {
       if ((nodes.get(entry.entity.iri)?.head?.length ?? 0) > 1) multiParent.add(entry.entity.iri);
     }
+    const orphans = orphansOf(request.decision, [...selected, ...closure]);
+    const cascade = cascadeOf(request.decision, orphans, [...selected, ...closure]);
     return {
       // As the API counts: every planned write, the closure included.
       will_change: selected.length + closure.length,
@@ -360,6 +596,8 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
         ? closure.filter((entry) => holds(entry, "accepted")).map(({ change_id, entity, decision }) => ({ change_id, iri: entity.iri, current_decision: decision!.decision }))
         : [],
       multi_parent_entities: multiParent.size,
+      orphans,
+      ...(cascade ? { cascade } : {}),
     };
   }
 
@@ -519,6 +757,7 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
         own.set(unit, [...(own.get(unit) ?? []), entry]);
         units.set(entry.entity.iri, own);
       }
+      const flaggedRows = new Set([...units.keys()].filter(needsParent));
       const tally = new Map<string, Record<"matching" | "undecided" | "accepted" | "rejected" | "ai", number>>();
       for (const [key, own] of units) {
         const count = { matching: 0, undecided: 0, accepted: 0, rejected: 0, ai: 0 };
@@ -538,11 +777,13 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
           matching: 0, undecided: 0, accepted: 0, rejected: 0, ai: 0,
           self_matching: self?.matching ?? 0, self_undecided: self?.undecided ?? 0,
           self_accepted: self?.accepted ?? 0, self_rejected: self?.rejected ?? 0, self_ai: self?.ai ?? 0,
+          needs_parent: 0, self_needs_parent: flaggedRows.has(key) ? 1 : 0,
         };
         let holdsGhost = false;
         for (const inner of descendants(key)) {
           const below = tally.get(inner);
           holdsGhost ||= liveGhosts.has(inner);
+          if (flaggedRows.has(inner)) counts.needs_parent += 1;
           if (!below) continue;
           counts.matching += below.matching;
           counts.undecided += below.undecided;
@@ -620,14 +861,19 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       validateMarks(decisions);
       const named = new Set(decisions.map(({ change_id }) => change_id));
       const extra: DecisionMark[] = [];
+      const resolved = { extra: [] as DecisionMark[] };
+      const steps: Array<() => number> = [];
       for (const decision of ["accepted", "rejected", "pending"] as const) {
         const ids = decisions.filter((mark) => mark.decision === decision).map(({ change_id }) => change_id);
         if (!ids.length) continue;
         const closure = closureOf(decision, select({ decision, change_ids: ids })).filter(({ change_id }) => !named.has(change_id));
         guardClosure(decision, closure, options?.reverse_rejections);
         extra.push(...closure.map(({ change_id }) => ({ change_id, decision })));
+        const policy = resolveOrphans(decision, [...select({ decision, change_ids: ids }), ...closure], options);
+        resolved.extra.push(...policy.extra.filter(({ change_id }) => !named.has(change_id)));
+        if (policy.commit) steps.push(policy.commit);
       }
-      return { updated: store([...decisions, ...extra]), closure_applied: extra.length };
+      return commit([...decisions, ...extra], extra.length, { extra: resolved.extra, commit: steps.length ? () => steps.reduce((total, step) => total + step(), 0) : undefined });
     }),
 
     setDecisionsByFilter: (pair, decision, filters, options) => wait(() => {
@@ -641,8 +887,9 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       }
       guardClosure(decision, closure, options?.reverse_rejections);
       const comment = options?.comment;
-      const updated = store([...selected, ...closure].map(({ change_id }) => ({ change_id, decision, comment })));
-      return { updated, closure_applied: closure.length };
+      const resolved = resolveOrphans(decision, [...selected, ...closure], options);
+      const result = commit([...selected, ...closure].map(({ change_id }) => ({ change_id, decision, comment })), closure.length, resolved);
+      return result;
     }),
 
     listDecisions: (query) => wait(() => {
@@ -674,9 +921,11 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
         stale: viewed.filter((entry) => entry.decision?.decision === "accepted" && entry.decision.state === "stale").length,
         superseded: [...marks.values()].filter((mark) => mark.decision === "accepted" && mark.superseded_by).length,
         dependency_left_out: 0,
+        needs_parent: [...flagged].filter(needsParent).length,
       };
       // R24: only current acceptances reach the pull request, and only with the added classes they need.
-      let accepted = viewed.filter((entry) => holds(entry, "accepted"));
+      // A class without a parent never reaches the pull request, and neither does anything on it.
+      let accepted = viewed.filter((entry) => holds(entry, "accepted") && !entry.needs_parent);
       for (;;) {
         const ids = new Set(accepted.map(({ change_id }) => change_id));
         const kept = accepted.filter((entry) => depsOf(entry).every((dependency) => ids.has(dependency)));
@@ -684,6 +933,7 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
         if (kept.length === accepted.length) break;
         accepted = kept;
       }
+      if (!accepted.length && left_out.needs_parent) throw apiError(422, { message: "No changes are eligible to apply", left_out });
       if (!accepted.length) throw badRequest("No changes are accepted");
       const already_existed = openPullRequest !== undefined;
       openPullRequest = {
@@ -739,6 +989,8 @@ export function createFixtureBackend({ items, hierarchy, base = COMPARE_DEMO_BAS
       return replace(entry, value, entry.batch_id, false);
     },
 
+    failNextReparent: () => { reparentFails = true; },
+
     listRefs: () => wait((): CompareRefs => ({ refs: [base, head], default_base: base, suggested_head: head })),
   };
 
@@ -767,7 +1019,7 @@ const backends = new Map<string, FixtureBackend>();
 
 export function isCompareDemoProject(projectId: string) {
   return process.env.NODE_ENV !== "production"
-    && (projectId === COMPARE_DEMO_PROJECT_ID || projectId === COMPARE_DEMO_LARGE_PROJECT_ID);
+    && (projectId === COMPARE_DEMO_PROJECT_ID || projectId === COMPARE_DEMO_LARGE_PROJECT_ID || projectId === COMPARE_DEMO_ORPHANS_PROJECT_ID);
 }
 
 /** One backend per demo project for the life of the page, so decisions survive refetches. */
@@ -776,6 +1028,8 @@ export function demoBackend(projectId: string) {
   if (!backend) {
     backend = createFixtureBackend(projectId === COMPARE_DEMO_LARGE_PROJECT_ID
       ? { items: buildLargeItems(), latencyMs: 60 }
+      : projectId === COMPARE_DEMO_ORPHANS_PROJECT_ID
+      ? { items: buildOrphanDemoItems(), hierarchy: buildOrphanDemoHierarchy(), latencyMs: 120 }
       : { items: buildDemoItems(), hierarchy: buildDemoHierarchy(), latencyMs: 250 });
     backends.set(projectId, backend);
   }

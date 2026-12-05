@@ -124,6 +124,9 @@ export interface ReviewRowInfo {
   selfUndecided: number;
   /** At least one matching change on this row came from an AI. */
   ai: boolean;
+  /** Classes in this subtree flagged "Needs parent", and whether this row is one. */
+  needsParent?: number;
+  selfNeedsParent?: boolean;
   /** Children failed to load; the row offers Retry. */
   loadFailed?: boolean;
 }

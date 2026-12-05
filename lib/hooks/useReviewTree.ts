@@ -130,6 +130,7 @@ function infoOf(node: CompareTreeNode, ai: boolean, labels: ReadonlyMap<string, 
     selfMatching: node.counts.self_matching,
     selfUndecided: node.counts.self_undecided,
     ai,
+    ...(node.counts.needs_parent ? { needsParent: node.counts.needs_parent, selfNeedsParent: !!node.counts.self_needs_parent } : {}),
     ...(loadFailed ? { loadFailed } : {}),
   };
 }

@@ -29,6 +29,7 @@ export function reviewStatuses(items: CompareItem[], matching?: ReadonlySet<stri
       // A move's parent changes are one decision, the same rule the tree and the review bar count by.
       total: unitCounts(group).total,
       undecided: unitCounts(group).undecided,
+      ...(group.some((item) => item.needs_parent) ? { needsParent: true } : {}),
       ...(matching ? { matching: matchingCounts(group, matching) } : {}),
     });
   }

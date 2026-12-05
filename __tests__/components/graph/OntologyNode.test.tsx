@@ -222,6 +222,17 @@ describe("OntologyNode", () => {
     expect(btn.getAttribute("aria-label")).toBe("TestClass");
   });
 
+  it("marks a class that needs a parent, in words and in its accessible name", () => {
+    render(<OntologyNode {...makeProps({ review: { change: "added", total: 3, undecided: 3, needsParent: true } })} />);
+    expect(screen.getByTestId("graph-needs-parent").textContent).toBe("Needs parent");
+    expect(screen.getByRole("button").getAttribute("aria-label")).toMatch(/^TestClass, .*needs parent$/);
+  });
+
+  it("shows no Needs parent marker on a class that has one", () => {
+    render(<OntologyNode {...makeProps({ review: { change: "added", total: 3, undecided: 3 } })} />);
+    expect(screen.queryByTestId("graph-needs-parent")).toBeNull();
+  });
+
   describe("with review filters on", () => {
     it("counts only the matching changes and says how many match", () => {
       render(<OntologyNode {...makeProps({ review: { change: "changed", total: 5, undecided: 4, matching: { total: 2, undecided: 1 } } })} />);
@@ -259,6 +270,17 @@ describe("OntologyNode", () => {
       render(<OntologyNode {...makeProps({ review: { change: "changed", total: 3, undecided: 2, matching: { total: 1, undecided: 0 } } })} />);
       expect(screen.getByRole("button").textContent).toContain("0 to decide");
       expect(screen.getByRole("button").textContent).not.toContain("all decided");
+    });
+
+    it("keeps the Needs parent marker on a card dimmed for sitting outside the filters", () => {
+      render(<OntologyNode {...makeProps({ review: { change: "added", total: 3, undecided: 3, needsParent: true, matching: { total: 0, undecided: 0 } } })} />);
+      const card = screen.getByRole("button");
+      // The class still blocks the pull request, whatever the filters show.
+      expect(card.dataset.filtered).toBe("out");
+      expect(card.textContent).toContain("outside filters");
+      expect(screen.getByTestId("graph-needs-parent").textContent).toBe("Needs parent");
+      expect(screen.getByTestId("graph-needs-parent").className).toContain("text-amber-800");
+      expect(card.getAttribute("aria-label")).toBe("TestClass, added in this draft, 3 of 3 changes undecided, needs parent, filtered out: all 3 of its changes sit outside filters");
     });
 
     it("keeps the focus card saturated and swaps its ring when it sits outside the filters", () => {

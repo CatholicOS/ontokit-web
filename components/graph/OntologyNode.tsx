@@ -2,7 +2,7 @@
 
 import { memo } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { CornerDownRight, ExternalLink, Expand, Minus, PenLine, Plus } from "lucide-react";
+import { CornerDownRight, ExternalLink, Expand, Minus, PenLine, Plus, Unlink } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { OUTSIDE_FILTERS, filterWords, isOutsideFilters } from "@/lib/graph/filterWords";
 import type { LineageRole } from "@/lib/graph/lineage";
@@ -110,7 +110,8 @@ export function reviewCountWords(review: GraphNodeReview): string {
 }
 
 /** "added, 5 changes undecided" — the words a marker stands for. */
-export function reviewWords({ change, total, undecided }: GraphNodeReview): string {
+export function reviewWords({ change, total, undecided, needsParent }: GraphNodeReview): string {
+  if (needsParent) return `${reviewWords({ change, total, undecided })}, needs parent`;
   const left = undecided === 0
     ? (total === 1 ? "1 change decided" : `all ${total} changes decided`)
     : total === 1 ? "1 change undecided" : `${undecided} of ${total} changes undecided`;
@@ -248,6 +249,12 @@ export const OntologyNode = memo(function OntologyNode({
           <span className={cn("font-normal", isFocus ? "text-primary-100" : "text-slate-600 dark:text-slate-300")}>
             {reviewCountWords(review)}
           </span>
+        </span>
+      )}
+      {review?.needsParent && (
+        <span data-testid="graph-needs-parent" className={cn("mt-1 flex items-center gap-1 text-[12px] font-medium leading-none", isFocus ? "text-white" : "text-amber-800 dark:text-amber-300")}>
+          <Unlink aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          Needs parent
         </span>
       )}
       <Handle type="source" position={Position.Top} className="h-px! w-px! border-0! opacity-0!" />
