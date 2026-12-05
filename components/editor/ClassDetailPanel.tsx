@@ -1054,7 +1054,7 @@ function ClassDetailContent({
                       onClick={onProposeEdit}
                       disabled={isProposeEditStarting}
                       aria-busy={isProposeEditStarting}
-                      className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-emerald-600 hover:bg-emerald-50 max-md:min-h-11 dark:text-emerald-400 dark:hover:bg-emerald-900/20"
+                      className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 max-md:min-h-11 dark:text-emerald-400 dark:hover:bg-emerald-900/20"
                       title="Propose an edit to this class"
                     >
                       <Pencil className="h-3.5 w-3.5" />
