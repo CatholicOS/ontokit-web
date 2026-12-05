@@ -373,7 +373,8 @@ test("reviews in the graph: ghosts, added and removed links, and the detail pane
 
   // The Siblings switch is off until asked, then draws the focus's siblings from the draft.
   await canvas.getByRole("switch", { name: /^Siblings/ }).click();
-  await expect(node(/^Party$/)).toBeVisible();
+  // An unchanged card is named by its own text, so a child count may follow the label.
+  await expect(node(/^Party( \d+ (child|children))?$/)).toBeVisible();
   await shot("siblings");
 
   // A ghost opens from the base ref, in the graph and in the pane.
