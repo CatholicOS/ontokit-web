@@ -1,15 +1,17 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import {
+  mockEmpty,
+  mockFetch,
+  mockOk,
+  resetFetch,
+} from "@/__tests__/helpers/mockFetch";
+import {
   api,
   ApiError,
   ontologyApi,
   classApi,
   projectOntologyApi,
 } from "@/lib/api/client";
-
-// Mock global fetch
-const mockFetch = vi.fn();
-global.fetch = mockFetch;
 
 describe("ApiError", () => {
   it("creates error with status and statusText", () => {
@@ -152,17 +154,6 @@ describe("api.post", () => {
     expect(options.method).toBe("POST");
     expect(options.body).toBe(JSON.stringify({ name: "New Item" }));
   });
-
-  it("sends POST without body", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      text: () => Promise.resolve("{}"),
-    });
-
-    await api.post("/api/v1/action");
-    const [, options] = mockFetch.mock.calls[0];
-    expect(options.body).toBeUndefined();
-  });
 });
 
 describe("api.put", () => {
@@ -179,6 +170,66 @@ describe("api.put", () => {
     await api.put("/api/v1/items/1", { name: "Updated" });
     const [, options] = mockFetch.mock.calls[0];
     expect(options.method).toBe("PUT");
+  });
+});
+
+describe.each(["post", "put", "patch"] as const)("api.%s JSON bodies", (method) => {
+  const endpoint = "/api/v1/items/1";
+
+  beforeEach(resetFetch);
+
+  it.each([
+    { label: "false", data: false, body: "false" },
+    { label: "zero", data: 0, body: "0" },
+    { label: "the empty string", data: "", body: '""' },
+    { label: "null", data: null, body: "null" },
+  ])("sends $label as JSON", async ({ data, body }) => {
+    mockOk({});
+
+    await api[method](endpoint, data, {
+      headers: { "X-Request-ID": "test-request" },
+    });
+
+    const [, options] = mockFetch.mock.calls[0];
+    const headers = new Headers(options.headers);
+    expect(options.method).toBe(method.toUpperCase());
+    expect(options.body).toBe(body);
+    expect(headers.get("Content-Type")).toBe("application/json");
+    expect(headers.get("X-Request-ID")).toBe("test-request");
+  });
+
+  it("sends no body when data is omitted", async () => {
+    mockEmpty();
+
+    await api[method](endpoint);
+
+    const [, options] = mockFetch.mock.calls[0];
+    expect(options.body).toBeUndefined();
+    expect(new Headers(options.headers).has("Content-Type")).toBe(false);
+  });
+
+  it("sends no body when data is undefined", async () => {
+    mockEmpty();
+
+    await api[method](endpoint, undefined);
+
+    const [, options] = mockFetch.mock.calls[0];
+    expect(options.body).toBeUndefined();
+    expect(new Headers(options.headers).has("Content-Type")).toBe(false);
+  });
+
+  it("preserves a caller-supplied content type", async () => {
+    mockOk({});
+
+    await api[method](endpoint, false, {
+      headers: { "Content-Type": "application/vnd.ontokit+json" },
+    });
+
+    const [, options] = mockFetch.mock.calls[0];
+    expect(options.body).toBe("false");
+    expect(new Headers(options.headers).get("Content-Type")).toBe(
+      "application/vnd.ontokit+json"
+    );
   });
 });
 
