@@ -1,4 +1,3 @@
-// @vitest-environment node
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -43,6 +42,43 @@ describe('sitemap route through real Next requests, generator and temporary file
     const response = await post(authorized({ action: 'remove', url: target }));
     expect(await response.json()).toEqual({ ok: true, action: 'remove', url: target });
     xml = await readFile(outputPath, 'utf8'); expect(xml).not.toContain(target); expect(xml).toContain('/projects/public-project');
+  });
+
+  it('adds, replaces, and removes an XML-escaped query URL without changing its neighbor', async () => {
+    await post(authorized({ action: 'regenerate' }));
+    const site = 'https://ontology.example.invalid';
+    const target = '/projects/model?label=$&view=full';
+    const neighbor = '/projects/model?label=$&view=fuller';
+
+    async function readEntries() {
+      const xml = await readFile(outputPath, 'utf8');
+      const document = new DOMParser().parseFromString(xml, 'application/xml');
+      expect(document.querySelector('parsererror')).toBeNull();
+      return Array.from(document.querySelectorAll('url'), entry => ({
+        loc: entry.querySelector('loc')?.textContent,
+        lastmod: entry.querySelector('lastmod')?.textContent,
+      }));
+    }
+
+    expect((await post(authorized({ action: 'add', url: neighbor, lastmod: '2026-09-16' }))).status).toBe(200);
+    expect((await post(authorized({ action: 'add', url: target, lastmod: '2026-09-17' }))).status).toBe(200);
+    expect(await readFile(outputPath, 'utf8')).toContain(
+      `<loc>${site}/projects/model?label=$&amp;view=full</loc>`,
+    );
+    expect(await readEntries()).toContainEqual({ loc: site + target, lastmod: '2026-09-17' });
+
+    expect((await post(authorized({ action: 'add', url: target, lastmod: '2026-09-19' }))).status).toBe(200);
+    const replaced = await readEntries();
+    expect(replaced.filter(entry => entry.loc === site + target)).toEqual([
+      { loc: site + target, lastmod: '2026-09-19' },
+    ]);
+    expect(replaced).toContainEqual({ loc: site + neighbor, lastmod: '2026-09-16' });
+
+    const response = await post(authorized({ action: 'remove', url: target }));
+    expect(await response.json()).toEqual({ ok: true, action: 'remove', url: target });
+    const remaining = await readEntries();
+    expect(remaining.some(entry => entry.loc === site + target)).toBe(false);
+    expect(remaining).toContainEqual({ loc: site + neighbor, lastmod: '2026-09-16' });
   });
 
   it.each(['add', 'remove'])('rejects %s without a URL and preserves the existing file', async action => {

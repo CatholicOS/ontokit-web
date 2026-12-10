@@ -130,6 +130,32 @@ describe("generateSitemap", () => {
     expect(xml).toContain(`<lastmod>2026-02-01T00:00:00Z</lastmod>`);
   });
 
+  it("round-trips generated project location and lastmod as XML text", async () => {
+    const project = {
+      id: `model&<draft>"'&amp;`,
+      updated_at: `2026-09-18<&>"'`,
+    };
+    mocks.readdirSync.mockReturnValue(["page.tsx"]);
+    vi.mocked(fetch).mockResolvedValue(
+      Response.json(makeProjectResponse([project], 1)),
+    );
+
+    await generateSitemap();
+
+    const xml: string = mocks.writeFile.mock.calls[0][1];
+    expect(xml).toContain("model&amp;&lt;draft&gt;&quot;&apos;&amp;amp;");
+    expect(xml).toContain("2026-09-18&lt;&amp;&gt;&quot;&apos;");
+    const document = new DOMParser().parseFromString(xml, "application/xml");
+    expect(document.querySelector("parsererror")).toBeNull();
+    const projectEntry = document.querySelector("url:last-child");
+    expect(projectEntry?.querySelector("loc")?.textContent).toBe(
+      `${SITE_URL}/projects/${project.id}`,
+    );
+    expect(projectEntry?.querySelector("lastmod")?.textContent).toBe(
+      project.updated_at,
+    );
+  });
+
   it("handles API being unreachable and continues with static pages only", async () => {
     mocks.readdirSync.mockReturnValue(["page.tsx", "about/page.tsx"]);
 

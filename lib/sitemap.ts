@@ -17,6 +17,13 @@ const SITEMAP_PATH =
 
 /** Route prefixes excluded from the sitemap (auth-required or disallowed by robots.txt). */
 const DISALLOWED_PREFIXES = ["/api", "/auth", "/settings", "/projects/new"];
+const XML_ESCAPES: Record<string, string> = {
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&apos;",
+};
 
 /**
  * Scan the app/ directory for all page.tsx files and return the public static routes.
@@ -54,12 +61,20 @@ interface ProjectListResponse {
 }
 
 function buildUrlEntry(loc: string, lastmod?: string): string {
-  const lines = [`  <url>`, `    <loc>${SITE_URL}${loc}</loc>`];
+  const lines = [`  <url>`, `    ${buildLocationTag(loc)}`];
   if (lastmod) {
-    lines.push(`    <lastmod>${lastmod}</lastmod>`);
+    lines.push(`    <lastmod>${escapeXmlText(lastmod)}</lastmod>`);
   }
   lines.push(`  </url>`);
   return lines.join("\n");
+}
+
+function buildLocationTag(url: string): string {
+  return `<loc>${escapeXmlText(SITE_URL + url)}</loc>`;
+}
+
+function escapeXmlText(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => XML_ESCAPES[character]);
 }
 
 function buildSitemapXml(entries: string[]): string {
@@ -126,19 +141,14 @@ export async function addSitemapEntry(
     return;
   }
 
-  // Remove existing entry for this URL to avoid duplicates
-  const fullUrl = `${SITE_URL}${url}`;
-  const entryPattern = new RegExp( // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp  Reason: fullUrl is passed through escapeRegExp(), so the pattern cannot contain unescaped metacharacters.
-    `\\s*<url>\\s*<loc>${escapeRegExp(fullUrl)}</loc>[\\s\\S]*?</url>`,
-    "g"
-  );
-  xml = xml.replace(entryPattern, "");
-
-  // Insert new entry before </urlset>
   const entry = buildUrlEntry(url, lastmod);
-  xml = xml.replace("</urlset>", `${entry}\n</urlset>`);
+  // A function replacement preserves literal dollar signs in the entry.
+  const updatedXml = removeUrlEntry(xml, url).replace(
+    "</urlset>",
+    () => `${entry}\n</urlset>`,
+  );
 
-  await writeFile(SITEMAP_PATH, xml, "utf-8");
+  await writeFile(SITEMAP_PATH, updatedXml, "utf-8");
 }
 
 /**
@@ -153,14 +163,16 @@ export async function removeSitemapEntry(url: string): Promise<void> {
     return;
   }
 
-  const fullUrl = `${SITE_URL}${url}`;
-  const entryPattern = new RegExp( // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp  Reason: fullUrl is passed through escapeRegExp(), so the pattern cannot contain unescaped metacharacters.
-    `\\s*<url>\\s*<loc>${escapeRegExp(fullUrl)}</loc>[\\s\\S]*?</url>`,
+  await writeFile(SITEMAP_PATH, removeUrlEntry(xml, url), "utf-8");
+}
+
+function removeUrlEntry(xml: string, url: string): string {
+  const locationTag = escapeRegExp(buildLocationTag(url));
+  const entryPattern = new RegExp( // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp  Reason: escapeRegExp() protects the interpolated location tag.
+    `\\s*<url>\\s*${locationTag}[\\s\\S]*?</url>`,
     "g"
   );
-  xml = xml.replace(entryPattern, "");
-
-  await writeFile(SITEMAP_PATH, xml, "utf-8");
+  return xml.replace(entryPattern, "");
 }
 
 function escapeRegExp(str: string): string {
