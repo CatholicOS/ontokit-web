@@ -100,6 +100,7 @@ beforeEach(() => {
     if (path.endsWith("/lint/issues")) return json({ items: [], total: 0 });
     if (path.endsWith("/analytics/changed-entities")) return json({ truncated: false, items: [] });
     if (path.endsWith("/references") || path.endsWith("/history")) return json({ groups: [], events: [], total: 0 });
+    if (path.endsWith("/similar")) return json([]);
     unexpected.push(path);
     return json({ detail: "Unexpected test request" }, 404);
   }));

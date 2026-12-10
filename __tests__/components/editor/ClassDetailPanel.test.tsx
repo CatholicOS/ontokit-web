@@ -136,15 +136,9 @@ vi.mock("@/components/editor/AutoSaveAffordanceBar", () => ({
     );
   },
 }));
-vi.mock("@/components/editor/CrossReferencesPanel", () => ({
-  CrossReferencesPanel: () => null,
-}));
-vi.mock("@/components/editor/SimilarConceptsPanel", () => ({
-  SimilarConceptsPanel: () => null,
-}));
-vi.mock("@/components/editor/EntityHistoryTab", () => ({
-  EntityHistoryTab: () => null,
-}));
+vi.mock("@/lib/hooks/useCrossReferences", () => ({ useCrossReferences: () => ({}) }));
+vi.mock("@/lib/hooks/useSimilarEntities", () => ({ useSimilarEntities: () => ({}) }));
+vi.mock("@/lib/hooks/useEntityHistory", () => ({ useEntityHistory: () => ({ data: { total: 0, events: [] } }) }));
 
 import { ClassDetailPanel, ensureTrailingEmpty } from "@/components/editor/ClassDetailPanel";
 import { projectOntologyApi } from "@/lib/api/client";

@@ -6,9 +6,11 @@ export function useSimilarEntities(
   entityIri: string | null,
   accessToken?: string,
   branch?: string,
-  limit = 10
+  limit = 10,
+  subscribed?: boolean,
 ) {
   return useQuery({
+    subscribed,
     queryKey: ["similar", projectId, entityIri, !!accessToken, branch, limit],
     queryFn: () =>
       embeddingsApi.getSimilarEntities(

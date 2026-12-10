@@ -67,16 +67,19 @@ export function EntityHistoryTab({
   accessToken,
   branch,
 }: EntityHistoryTabProps) {
+  const query = useEntityHistory(projectId, entityIri, accessToken, branch);
+  if (!entityIri) return null;
+
+  return <EntityHistoryView query={query} />;
+}
+
+export function EntityHistoryView({
+  query: { data, isLoading, error },
+}: {
+  query: Pick<ReturnType<typeof useEntityHistory>, "data" | "isLoading" | "error">;
+}) {
   const [isExpanded, setIsExpanded] = useState(false);
   const showOrigins = useHasChangedEntitiesProvider();
-  const { data, isLoading, error } = useEntityHistory(
-    projectId,
-    entityIri,
-    accessToken,
-    branch
-  );
-
-  if (!entityIri) return null;
 
   const events = data?.events ?? [];
   const total = data?.total ?? 0;

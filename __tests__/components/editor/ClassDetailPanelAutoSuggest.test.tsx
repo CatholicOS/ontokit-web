@@ -76,9 +76,9 @@ vi.mock("@/components/editor/standard/AnnotationRow", () => ({ AnnotationRow: ()
 vi.mock("@/components/editor/standard/InlineAnnotationAdder", () => ({ InlineAnnotationAdder: () => null }));
 vi.mock("@/components/editor/standard/RelationshipSection", () => ({ RelationshipSection: () => null }));
 vi.mock("@/components/editor/AutoSaveAffordanceBar", () => ({ AutoSaveAffordanceBar: () => null }));
-vi.mock("@/components/editor/CrossReferencesPanel", () => ({ CrossReferencesPanel: () => null }));
-vi.mock("@/components/editor/SimilarConceptsPanel", () => ({ SimilarConceptsPanel: () => null }));
-vi.mock("@/components/editor/EntityHistoryTab", () => ({ EntityHistoryTab: () => null }));
+vi.mock("@/lib/hooks/useCrossReferences", () => ({ useCrossReferences: () => ({}) }));
+vi.mock("@/lib/hooks/useSimilarEntities", () => ({ useSimilarEntities: () => ({}) }));
+vi.mock("@/lib/hooks/useEntityHistory", () => ({ useEntityHistory: () => ({ data: { total: 0, events: [] } }) }));
 
 import { ClassDetailPanel } from "@/components/editor/ClassDetailPanel";
 import { projectOntologyApi } from "@/lib/api/client";

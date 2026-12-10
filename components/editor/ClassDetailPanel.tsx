@@ -43,9 +43,12 @@ import { InlineAnnotationAdder } from "@/components/editor/standard/InlineAnnota
 import { RelationshipSection, type RelationshipGroup, type RelationshipTarget } from "@/components/editor/standard/RelationshipSection";
 import { LABEL_IRI, COMMENT_IRI, DEFINITION_IRI, RELATIONSHIP_PROPERTY_IRIS, SEE_ALSO_IRI, getAnnotationPropertyInfo } from "@/lib/ontology/annotationProperties";
 import { AutoSaveAffordanceBar } from "@/components/editor/AutoSaveAffordanceBar";
-import { CrossReferencesPanel } from "@/components/editor/CrossReferencesPanel";
-import { SimilarConceptsPanel } from "@/components/editor/SimilarConceptsPanel";
-import { EntityHistoryTab } from "@/components/editor/EntityHistoryTab";
+import { CrossReferencesView } from "@/components/editor/CrossReferencesPanel";
+import { SimilarConceptsView } from "@/components/editor/SimilarConceptsPanel";
+import { EntityHistoryView } from "@/components/editor/EntityHistoryTab";
+import { useCrossReferences } from "@/lib/hooks/useCrossReferences";
+import { useEntityHistory } from "@/lib/hooks/useEntityHistory";
+import { useSimilarEntities } from "@/lib/hooks/useSimilarEntities";
 import { useAutoSave } from "@/lib/hooks/useAutoSave";
 import { siblingSuggestionLockReason } from "@/components/editor/TreeNodeContextMenu";
 import { useToast } from "@/lib/context/ToastContext";
@@ -199,6 +202,7 @@ function ClassDetailContent({
   const reviewRevision = reviewDetail?.revision;
   const [detailResult, setDetailResult] = useState<{ key: typeof detailKey; detail: OWLClassDetail } | null>(null);
   const classDetail = detailResult?.key === detailKey ? detailResult.detail : null;
+
   const [classIssues, setClassIssues] = useState<LintIssue[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -957,6 +961,17 @@ function ClassDetailContent({
     );
   };
 
+  // Keep a saved suggestion's review mounted across refreshes.
+  const reviewingBatch = classDetail && (childrenSuggestions.hasBatch || siblingsSuggestions.hasBatch);
+  const showLoading = isLoading && !reviewingBatch && !reviewDetail;
+
+  // Start reads on selection. When a refresh hides already-loaded detail,
+  // resume its subscriptions on remount so stale panels refetch as before.
+  const subscribeToSecondaryReads = !classDetail || !showLoading;
+  const crossReferences = useCrossReferences(projectId, classIri, accessToken, branch, subscribeToSecondaryReads);
+  const history = useEntityHistory(projectId, classIri, accessToken, branch, undefined, subscribeToSecondaryReads);
+  const similarConcepts = useSimilarEntities(projectId, classIri, accessToken, branch, undefined, subscribeToSecondaryReads);
+
   // ── Render: empty state ──
   if (!classIri) {
     return (
@@ -971,10 +986,7 @@ function ClassDetailContent({
     );
   }
 
-  // A saved suggestion refreshes the class. Keep the current review mounted
-  // so its progress, confirmation and requester focus survive that refresh.
-  const reviewingBatch = classDetail && (childrenSuggestions.hasBatch || siblingsSuggestions.hasBatch);
-  if (isLoading && !reviewingBatch && !reviewDetail) {
+  if (showLoading) {
     return (
       <div className="flex h-full items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary-200 border-t-primary-600" />
@@ -1699,31 +1711,11 @@ function ClassDetailContent({
             </div>
           </Section>
 
-          {/* Cross-References ("Used By") */}
-          <CrossReferencesPanel
-            projectId={projectId}
-            entityIri={classIri}
-            accessToken={accessToken}
-            branch={branch}
-            onNavigateToClass={onNavigateToClass}
-          />
-
-          {/* Entity History */}
-          <EntityHistoryTab
-            projectId={projectId}
-            entityIri={classIri}
-            accessToken={accessToken}
-            branch={branch}
-          />
-
-          {/* Similar Concepts */}
-          <SimilarConceptsPanel
-            projectId={projectId}
-            classIri={classIri}
-            accessToken={accessToken}
-            branch={branch}
-            onNavigateToClass={onNavigateToClass}
-          />
+          <CrossReferencesView query={crossReferences} onNavigateToClass={onNavigateToClass} />
+          <EntityHistoryView query={history} />
+          {accessToken && (
+            <SimilarConceptsView query={similarConcepts} onNavigateToClass={onNavigateToClass} />
+          )}
 
           {/* Equivalent Classes (read-only) */}
           {(!!classDetail.equivalent_iris?.length || reviewDetail?.has("equivalent")) && (

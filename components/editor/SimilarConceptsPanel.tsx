@@ -32,16 +32,20 @@ export function SimilarConceptsPanel({
   branch,
   onNavigateToClass,
 }: SimilarConceptsPanelProps) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const { data, isLoading, error } = useSimilarEntities(
-    projectId,
-    classIri,
-    accessToken,
-    branch
-  );
-
-  // Similarity needs a signed-in session; hide the row for anonymous visitors.
+  const query = useSimilarEntities(projectId, classIri, accessToken, branch);
   if (!classIri || !accessToken) return null;
+
+  return <SimilarConceptsView query={query} onNavigateToClass={onNavigateToClass} />;
+}
+
+export function SimilarConceptsView({
+  query: { data, isLoading, error },
+  onNavigateToClass,
+}: {
+  query: Pick<ReturnType<typeof useSimilarEntities>, "data" | "isLoading" | "error">;
+  onNavigateToClass?: (iri: string) => void;
+}) {
+  const [isExpanded, setIsExpanded] = useState(false);
 
   const entities = data ?? [];
   const hasResults = !isLoading && entities.length > 0;

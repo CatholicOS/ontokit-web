@@ -40,15 +40,20 @@ export function CrossReferencesPanel({
   branch,
   onNavigateToClass,
 }: CrossReferencesPanelProps) {
-  const [isExpanded, setIsExpanded] = useState(false);
-  const { data, isLoading } = useCrossReferences(
-    projectId,
-    entityIri,
-    accessToken,
-    branch
-  );
-
+  const query = useCrossReferences(projectId, entityIri, accessToken, branch);
   if (!entityIri) return null;
+
+  return <CrossReferencesView query={query} onNavigateToClass={onNavigateToClass} />;
+}
+
+export function CrossReferencesView({
+  query: { data, isLoading },
+  onNavigateToClass,
+}: {
+  query: Pick<ReturnType<typeof useCrossReferences>, "data" | "isLoading">;
+  onNavigateToClass?: (iri: string) => void;
+}) {
+  const [isExpanded, setIsExpanded] = useState(false);
 
   const total = data?.total ?? 0;
 

@@ -6,9 +6,11 @@ export function useEntityHistory(
   entityIri: string | null,
   accessToken?: string,
   branch?: string,
-  limit = 50
+  limit = 50,
+  subscribed?: boolean,
 ) {
   return useQuery({
+    subscribed,
     queryKey: ["entityHistory", projectId, entityIri, !!accessToken, branch, limit],
     queryFn: () =>
       analyticsApi.getEntityHistory(projectId, entityIri!, accessToken, branch, limit),
