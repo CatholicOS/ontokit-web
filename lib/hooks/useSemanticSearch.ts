@@ -14,7 +14,7 @@ export function useSemanticSearch(
   return useQuery({
     queryKey: ["search", mode, projectId, query, accessToken ?? null, branch, limit],
     queryFn: async () => {
-      if (mode === "text") {
+      const searchText = async () => {
         const response = await projectOntologyApi.searchEntities(
           projectId,
           query,
@@ -22,13 +22,15 @@ export function useSemanticSearch(
           branch
         );
         return {
-          results: response.results.map((r) => ({
+          results: response.results.slice(0, limit).map((r) => ({
             ...r,
             score: 1,
           })),
           search_mode: "text_fallback" as const,
         };
-      }
+      };
+
+      if (mode === "text") return searchText();
 
       try {
         return await embeddingsApi.semanticSearch(
@@ -44,19 +46,7 @@ export function useSemanticSearch(
         // remain visible instead of being silently disguised as text results.
         const status = (error as { status?: number }).status;
         if (status !== 402 && status !== 503) throw error;
-        const response = await projectOntologyApi.searchEntities(
-          projectId,
-          query,
-          accessToken,
-          branch
-        );
-        return {
-          results: response.results.map((r) => ({
-            ...r,
-            score: 1,
-          })),
-          search_mode: "text_fallback" as const,
-        };
+        return searchText();
       }
     },
     enabled: enabled && !!query.trim() && !!projectId,

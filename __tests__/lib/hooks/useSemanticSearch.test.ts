@@ -41,8 +41,18 @@ const semanticResponse: SemanticSearchResponse = {
 const textSearchResponse = {
   results: [
     { iri: "http://example.org/B", label: "B", entity_type: "class", deprecated: false },
+    { iri: "http://example.org/A", label: "A", entity_type: "individual", deprecated: false },
+    { iri: "http://example.org/C", label: "C", entity_type: "class", deprecated: true },
   ],
-  total: 1,
+  total: 3,
+};
+
+const cappedTextResponse = {
+  results: [
+    { ...textSearchResponse.results[0], score: 1 },
+    { ...textSearchResponse.results[1], score: 1 },
+  ],
+  search_mode: "text_fallback",
 };
 
 describe("useSemanticSearch", () => {
@@ -101,18 +111,17 @@ describe("useSemanticSearch", () => {
     );
   });
 
-  it.each([402, 503])("falls back to text search when semantic search returns %s", async (status) => {
+  it.each([402, 503])("caps text results when semantic search returns %s", async (status) => {
     mockedSemanticSearch.mockRejectedValue(Object.assign(new Error("Embeddings unavailable"), { status }));
     mockedSearchEntities.mockResolvedValue(textSearchResponse);
 
     const { result } = renderHook(
-      () => useSemanticSearch("proj-1", "test query", true, "token", "main", "semantic"),
+      () => useSemanticSearch("proj-1", "test query", true, "token", "main", "semantic", 2),
       { wrapper: createWrapper() },
     );
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(result.current.data?.search_mode).toBe("text_fallback");
-    expect(result.current.data?.results[0].score).toBe(1);
+    expect(result.current.data).toEqual(cappedTextResponse);
     expect(mockedSearchEntities).toHaveBeenCalledWith(
       "proj-1",
       "test query",
@@ -145,17 +154,17 @@ describe("useSemanticSearch", () => {
     expect(mockedSearchEntities).not.toHaveBeenCalled();
   });
 
-  it("uses text search directly in text mode", async () => {
+  it("caps text results in explicit text mode", async () => {
     mockedSearchEntities.mockResolvedValue(textSearchResponse);
 
     const { result } = renderHook(
-      () => useSemanticSearch("proj-1", "test", true, "token", "main", "text"),
+      () => useSemanticSearch("proj-1", "test", true, "token", "main", "text", 2),
       { wrapper: createWrapper() },
     );
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(result.current.data?.search_mode).toBe("text_fallback");
-    expect(result.current.data?.results[0].score).toBe(1);
+    expect(result.current.data).toEqual(cappedTextResponse);
+    expect(mockedSearchEntities).toHaveBeenCalledWith("proj-1", "test", "token", "main");
     expect(mockedSemanticSearch).not.toHaveBeenCalled();
   });
 
