@@ -28,7 +28,7 @@ import {
 } from "@/lib/api/compare";
 import { ApiError, getApiErrorMessage } from "@/lib/api/client";
 import { changeSummary, countLabel, describeFilters } from "@/lib/compare/format";
-import { loadMoveAdjustment } from "@/lib/compare/decisionUnits";
+import { loadMoveAdjustment, loadMoveClosureIds } from "@/lib/compare/decisionUnits";
 import {
   cascadeOfError,
   cascadeRefused,
@@ -78,6 +78,8 @@ export interface ReviewConfirmation {
   undoable: boolean;
   /** Bulk: how far the item count sits above the decision count (a move's parent changes are one decision). */
   moveDelta?: number;
+  /** Single: closure members already counted in the selected move, or null if the group could not be verified. */
+  moveClosureIds?: string[] | null;
   /** A remembered orphan policy this write will send. */
   orphan?: OrphanChoice;
 }
@@ -470,11 +472,10 @@ export function useReviewSession({
         kind: "single", decision: mark.decision, item, confirmation: preview && describe(preview),
         ...(prompt?.intent ? { intent: prompt.intent } : {}), ...extra,
       });
-    const ask = (preview: DecisionPreview, again?: ReviewConfirmation["again"]): ReviewOutcome => {
-      setConfirmation({
-        kind: "single", decision: mark.decision, preview, item, mark,
-        overwrite: false, undoable: false, again, onSaved: confirmed?.onSaved ?? onSaved,
-      });
+    const ask = async (preview: DecisionPreview, again?: ReviewConfirmation["again"]): Promise<ReviewOutcome> => {
+      const moveClosureIds = isParentChange(item) ? await loadMoveClosureIds(backend, target, item, preview.closure) : undefined;
+      if (activePair.current !== pairKey) return { status: "blocked" };
+      setConfirmation({ ...describe(preview), again, moveClosureIds });
       return { status: "confirm" };
     };
     if (!confirmed && !orphan && mayExpand) {
@@ -533,6 +534,7 @@ export function useReviewSession({
         // A closure write never retries: preview against what is there now and ask again.
         const moved = isHeadMovedError(failure);
         const previewed = await previewAt(moved ? adopt(failure, target) : target, request);
+        target = previewed.pair;
         return ask(previewed.preview, moved ? "refs_moved" : "closure_changed");
       }
       if (!isHeadMovedError(failure)) throw failure;

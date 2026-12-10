@@ -117,7 +117,7 @@ export function nameList(labels: string[]) {
   return unique.length > 3 ? `${shown}, and ${countLabel(unique.length - 3, "other")}` : shown;
 }
 
-/** The words a decision confirmation shows, built from the API's preview so every count is the server's. */
+/** The words a decision confirmation shows, using the API's preview to count review decisions. */
 export function confirmationCopy(confirmation: {
   kind: "single" | "bulk";
   item?: CompareItem;
@@ -128,26 +128,32 @@ export function confirmationCopy(confirmation: {
   filters?: { subtree?: string };
   again?: "refs_moved" | "count_changed" | "closure_changed";
   moveDelta?: number;
+  moveClosureIds?: string[] | null;
   orphan?: { policy: "reject_descendants" | "reparent" | "leave_undecided" };
 }, { closure: withClosure = true }: { /** False where the caller states the dependent changes in its own words. */ closure?: boolean } = {}) {
-  const { decision, preview } = confirmation;
+  const { decision, preview, moveClosureIds } = confirmation;
   const verb = decision === "accepted" ? "Accept" : decision === "rejected" ? "Reject" : "Clear decisions on";
   // Counts are decisions: a move's parent changes count once (moveDelta is zero or negative).
   // The API's `will_change` already includes the closure, so the direct part is what is left.
   const selected = Math.max(0, preview.will_change - preview.closure.length);
   const direct = Math.max(selected ? 1 : 0, selected + (confirmation.moveDelta ?? 0));
-  const total = direct + preview.closure.length;
+  const linkedChanges = moveClosureIds?.length
+    ? preview.closure.filter(({ change_id }) => !moveClosureIds.includes(change_id))
+    : preview.closure;
+  const total = direct + linkedChanges.length;
+  const changes = moveClosureIds === null ? "changes" : countLabel(total, "change");
   const lines: string[] = [];
   if (confirmation.again === "refs_moved") lines.push("The draft changed after you confirmed. Check the counts, then confirm again.");
   else if (confirmation.again) lines.push("The counts changed after you confirmed. Check them, then confirm again.");
   if (confirmation.kind === "bulk") {
     lines.push(confirmation.scope ? `Covers ${countLabel(direct, "change")} matching ${confirmation.scope}.` : `Covers ${countLabel(direct, "change")}.`);
   }
-  if (preview.closure.length && withClosure) {
+  if (moveClosureIds === null) lines.push("Could not verify the number of changes in this parent move.");
+  else if (linkedChanges.length && withClosure) {
     const rejectingAddition = decision === "rejected" && confirmation.item?.change_type === "entity_added";
-    const linked = countLabel(preview.closure.length, rejectingAddition ? "dependent change" : "linked change");
+    const linked = countLabel(linkedChanges.length, rejectingAddition ? "dependent change" : "linked change");
     const also = decision === "accepted" ? "Also accepts" : decision === "rejected" ? "Also rejects" : "Also clears";
-    lines.push(`${also} ${linked} on ${nameList(preview.closure.map(({ label }) => label))}.`);
+    lines.push(`${also} ${linked} on ${nameList(linkedChanges.map(({ label }) => label))}.`);
   }
   if (preview.reverses_rejections.length) lines.push(`Reverses your rejection of ${nameList(preview.reverses_rejections.map(({ label }) => label))}.`);
   if (preview.overrides_acceptances.length) lines.push(`Replaces ${countLabel(preview.overrides_acceptances.length, "acceptance")} you already made on those changes.`);
@@ -163,7 +169,7 @@ export function confirmationCopy(confirmation: {
   if (confirmation.filters?.subtree && preview.multi_parent_entities) {
     lines.push(`${countLabel(preview.multi_parent_entities, "class", "classes")} here also ${preview.multi_parent_entities === 1 ? "sits" : "sit"} under another parent.`);
   }
-  return { title: `${verb} ${countLabel(total, "change")}?`, lines, confirmLabel: `${verb} ${countLabel(total, "change")}`, total };
+  return { title: `${verb} ${changes}?`, lines, confirmLabel: `${verb} ${changes}`, total };
 }
 
 /** Review's Graph view with a property or an individual in hand: the graph draws classes only, and says so. */

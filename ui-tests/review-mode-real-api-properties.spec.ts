@@ -263,18 +263,19 @@ test("data and annotation properties: range, characteristics, a sub-property mov
   await expect(progress(page)).toContainText("12 of 52 decided");
 });
 
-// Open defect, not specific to properties (a class move says the same): the bar and the tree count a
-// move as one decision, and the confirmation for that one decision says "Accept 2 changes?".
-// See docs/handoffs/2026-12-04-review-mode-real-api-properties.md, "Open".
-test.fixme("accepting one move asks to accept one change, the number the tree and the bar count", async ({ page }) => {
+test("accepting one move asks to accept one change, the number the tree and the bar count", async ({ page }) => {
   await signIn(page);
   await page.goto(reviewUrl());
   await tab(page, "Properties").click();
   const tree = properties(page);
   await openEveryBranch(tree);
   await open(page, tree, /^signed on, moved from has date/, "signed on");
-  await accept(change(page, /^Parent move on signed on$/));
-  await expect(page.getByRole("dialog").last()).toContainText("Accept 1 change?");
+  const move = change(page, /^Parent move on signed on$/);
+  await accept(move);
+  const dialog = page.getByRole("dialog").last();
+  await expect(dialog).toContainText("Accept 1 change?");
+  await dialog.getByRole("button", { name: "Accept 1 change", exact: true }).click();
+  await expect(move).toContainText("Accepted");
 });
 
 test("an added property and a removed property take their dependent changes after a counted confirmation", async ({ page }) => {

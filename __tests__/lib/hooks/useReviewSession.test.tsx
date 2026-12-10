@@ -6,6 +6,7 @@ import { normalizeCompareFilters, type CompareBackend, type CompareFilters, type
 import { ApiError } from "@/lib/api/client";
 import { createFixtureBackend, type FixtureBackend } from "@/lib/compare/fixtureBackend";
 import { COMPARE_DEMO_BASE, COMPARE_DEMO_HEAD, buildDemoHierarchy, buildDemoItems } from "@/lib/compare/fixtures";
+import { confirmationCopy } from "@/lib/compare/format";
 import { mayHaveClosure, supersededBy, useReviewSession } from "@/lib/hooks/useReviewSession";
 
 const refs = { base: COMPARE_DEMO_BASE, head: COMPARE_DEMO_HEAD };
@@ -34,6 +35,20 @@ async function items() {
 }
 const pick = (all: CompareItem[], label: string, type: string, language?: string) =>
   all.find((item) => item.entity.label === label && item.change_type === type && (language === undefined || item.language === language))!;
+
+function moveWithDependency() {
+  const all = buildDemoItems();
+  const move = pick(all, "Security deposit", "parent_added");
+  const companion = pick(all, "Security deposit", "parent_removed");
+  const dependency = pick(all, "Security deposit", "label_added", "es");
+  const selected = { ...move, depends_on: dependency.change_id };
+  fixture = createFixtureBackend({
+    items: all.map((item) => item === move ? selected : item),
+    hierarchy: buildDemoHierarchy(),
+  });
+  backend = { ...fixture };
+  return { selected, companion, dependency };
+}
 
 /** Move the head as another editor would, without superseding anything. */
 async function moveHead() {
@@ -181,6 +196,91 @@ describe("useReviewSession", () => {
     await act(async () => { expect(await result.current.confirm()).toMatchObject({ status: "saved", updated: 5, closureApplied: 4 }); });
     expect(result.current.confirmation).toBeUndefined();
     expect((await fixture.compare({ ...refs, decision: ["rejected"] })).total).toBe(5);
+  });
+
+  it("confirms a parent move as one change and saves both edges", async () => {
+    const all = await items();
+    const selected = pick(all, "Security deposit", "parent_removed");
+    const companion = pick(all, "Security deposit", "parent_added");
+    const preview = vi.spyOn(backend, "previewDecisions");
+    const write = vi.spyOn(backend, "setDecisions");
+    const result = await ready(session());
+
+    await act(async () => { expect(await result.current.decide(selected, "accepted")).toEqual({ status: "confirm" }); });
+    const confirmation = result.current.confirmation!;
+    expect(preview).toHaveBeenCalledWith(result.current.pair, { decision: "accepted", change_ids: [selected.change_id] });
+    expect(confirmation.preview).toBe(await preview.mock.results[0].value);
+    expect(confirmation.preview).toMatchObject({ will_change: 2, closure: [{ change_id: companion.change_id }] });
+    expect(write).not.toHaveBeenCalled();
+    expect(confirmationCopy(confirmation)).toEqual({
+      title: "Accept 1 change?", confirmLabel: "Accept 1 change", lines: [], total: 1,
+    });
+
+    await act(async () => { expect(await result.current.confirm()).toMatchObject({ status: "saved", updated: 2, closureApplied: 1 }); });
+    expect(write).toHaveBeenCalledWith(result.current.pair, [
+      { change_id: selected.change_id, decision: "accepted", comment: null, edited_value: null },
+    ], undefined);
+    const accepted = (await fixture.compare({ ...refs, decision: ["accepted"] })).items;
+    expect(accepted.map(({ change_id }) => change_id).sort()).toEqual([selected.change_id, companion.change_id].sort());
+  });
+
+  it("counts a separate linked change on the moved entity", async () => {
+    const { selected, companion, dependency } = moveWithDependency();
+    const result = await ready(session());
+
+    await act(async () => { expect(await result.current.decide(selected, "accepted")).toEqual({ status: "confirm" }); });
+    const confirmation = result.current.confirmation!;
+    expect(confirmation.preview.will_change).toBe(3);
+    expect(confirmation.preview.closure.map(({ change_id }) => change_id).sort()).toEqual([companion.change_id, dependency.change_id].sort());
+    expect(confirmationCopy(confirmation)).toEqual({
+      title: "Accept 2 changes?", confirmLabel: "Accept 2 changes",
+      lines: ["Also accepts 1 linked change on Security deposit."], total: 2,
+    });
+
+    await act(async () => { expect(await result.current.confirm()).toMatchObject({ status: "saved", updated: 3, closureApplied: 2 }); });
+  });
+
+  it("recounts the move and its linked changes after the head moves", async () => {
+    const { selected, companion, dependency } = moveWithDependency();
+    const preview = vi.spyOn(backend, "previewDecisions");
+    const write = vi.spyOn(backend, "setDecisions");
+    const result = await ready(session());
+    const original = result.current.pair!;
+    await act(async () => { expect(await result.current.decide(selected, "accepted")).toEqual({ status: "confirm" }); });
+    expect(result.current.confirmation?.preview.will_change).toBe(3);
+
+    await fixture.setDecisions(original, [{ change_id: dependency.change_id, decision: "accepted" }]);
+    await moveHead();
+    await act(async () => { expect(await result.current.confirm()).toEqual({ status: "confirm" }); });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(preview).toHaveBeenCalledTimes(2);
+    const refreshed = result.current.confirmation!;
+    expect(refreshed.preview).toBe(await preview.mock.results[1].value);
+    expect(refreshed.preview).toMatchObject({ will_change: 2, closure: [{ change_id: companion.change_id }] });
+    expect(result.current.pair?.head_sha).not.toBe(original.head_sha);
+    expect(confirmationCopy(refreshed)).toEqual({
+      title: "Accept 1 change?", confirmLabel: "Accept 1 change", total: 1,
+      lines: ["The draft changed after you confirmed. Check the counts, then confirm again."],
+    });
+
+    await act(async () => { expect(await result.current.confirm()).toMatchObject({ status: "saved", updated: 2, closureApplied: 1 }); });
+    expect(write.mock.calls[1][0].head_sha).toBe(preview.mock.calls[1][0].head_sha);
+  });
+
+  it("explains an unverified move count when the parent changes cannot be loaded", async () => {
+    const selected = pick(await items(), "Security deposit", "parent_added");
+    vi.spyOn(backend, "compare").mockImplementation((query) => {
+      if (query.entity?.includes(selected.entity.iri)) return Promise.reject(new Error("Parent changes unavailable"));
+      return fixture.compare(query);
+    });
+    const result = await ready(session());
+
+    await act(async () => { expect(await result.current.decide(selected, "accepted")).toEqual({ status: "confirm" }); });
+    expect(confirmationCopy(result.current.confirmation!)).toMatchObject({
+      title: "Accept changes?", confirmLabel: "Accept changes",
+      lines: ["Could not verify the number of changes in this parent move."],
+    });
+    await act(async () => { expect(await result.current.confirm()).toMatchObject({ status: "saved", updated: 2 }); });
   });
 
   it("reverses a rejected class only through the confirmation that names it", async () => {

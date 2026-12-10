@@ -231,7 +231,8 @@ describe("inline class review", () => {
     expect(within(moved).getByText("Contract")).toBeTruthy();
     expect(screen.queryByRole("group", { name: /Parent (added|removed)/ })).toBeNull();
     fireEvent.click(within(moved).getByRole("button", { name: /^Accept/ }));
-    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Accept 2 changes" }));
+    const dialog = await screen.findByRole("dialog", { name: "Accept 1 change?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Accept 1 change" }));
     await waitFor(() => expect(within(moved).getByText("Accepted")).toBeTruthy());
     const result = await fixture.compare({ ...pair, entity: [deposit], change_type: ["parent_added", "parent_removed"] });
     expect(result.items.map((item) => item.decision?.decision)).toEqual(["accepted", "accepted"]);

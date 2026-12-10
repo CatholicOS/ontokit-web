@@ -1,4 +1,4 @@
-import { needsRenewal, type CompareBackend, type CompareFilters, type CompareItem } from "@/lib/api/compare";
+import { MAX_COMPARE_PAGE_SIZE, needsRenewal, type CompareBackend, type CompareFilters, type CompareItem, type ComparePair, type PreviewClosureMember } from "@/lib/api/compare";
 
 /**
  * One count rule for review: a moved class's parent changes are one decision.
@@ -33,6 +33,31 @@ function moves(items: CompareItem[]): CompareItem[][] {
   }
   return [...byEntity.values()].filter((group) =>
     group.some(({ change_type }) => change_type === "parent_added") && group.some(({ change_type }) => change_type === "parent_removed"));
+}
+
+/** Which closure members belong to the selected parent move. Preview members omit the change type. */
+export async function loadMoveClosureIds(
+  backend: CompareBackend, pair: ComparePair, item: CompareItem, closure: PreviewClosureMember[],
+): Promise<string[] | null> {
+  const iri = item.entity.iri;
+  const closureIds = new Set(closure.filter((member) => member.iri === iri).map(({ change_id }) => change_id));
+  if (!closureIds.size) return [];
+
+  const { base, head, base_sha, head_sha } = pair;
+  const parents: CompareItem[] = [];
+  let cursor: string | undefined;
+  try {
+    do {
+      const page = await backend.compare({ base, head, entity: [iri], change_type: [...MOVE_CHANGE_TYPES], limit: MAX_COMPARE_PAGE_SIZE, cursor });
+      if (page.base_sha !== base_sha || page.head_sha !== head_sha) return null;
+      parents.push(...page.items);
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor);
+  } catch {
+    return null;
+  }
+  const group = moves(parents).find((members) => members.some(({ change_id }) => change_id === item.change_id));
+  return group?.map(({ change_id }) => change_id).filter((id) => closureIds.has(id)) ?? [];
 }
 
 /** A move is decided when every member carries the same decision. */
