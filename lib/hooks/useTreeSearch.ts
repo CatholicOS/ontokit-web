@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo } from "react";
 import { projectOntologyApi, type EntitySearchResult } from "@/lib/api/client";
 
 interface UseTreeSearchOptions {
@@ -22,6 +22,8 @@ interface UseTreeSearchReturn {
   handleSearchSelect: (iri: string) => void;
 }
 
+const pendingSearchResults: EntitySearchResult[] = [];
+
 export function useTreeSearch({
   projectId,
   accessToken,
@@ -30,9 +32,19 @@ export function useTreeSearch({
 }: UseTreeSearchOptions): UseTreeSearchReturn {
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<EntitySearchResult[] | null>(null);
-  const [isSearching, setIsSearching] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const searchContext = useMemo(() => {
+    const query = searchQuery.trim();
+    return showSearch && query ? { projectId, query, accessToken, branch } : null;
+  }, [showSearch, searchQuery, projectId, accessToken, branch]);
+  const [settledSearch, setSettledSearch] = useState<{
+    context: NonNullable<typeof searchContext>;
+    results: EntitySearchResult[];
+  } | null>(null);
+  const activeResults =
+    settledSearch?.context === searchContext ? settledSearch.results : null;
+  const isSearching = searchContext !== null && activeResults === null;
 
   const toggleSearch = useCallback(() => {
     setShowSearch((prev) => {
@@ -40,7 +52,7 @@ export function useTreeSearch({
         setTimeout(() => searchInputRef.current?.focus(), 0);
       } else {
         setSearchQuery("");
-        setSearchResults(null);
+        setSettledSearch(null);
       }
       return !prev;
     });
@@ -49,7 +61,7 @@ export function useTreeSearch({
   const closeSearch = useCallback(() => {
     setShowSearch(false);
     setSearchQuery("");
-    setSearchResults(null);
+    setSettledSearch(null);
   }, []);
 
   const handleSearchSelect = useCallback(
@@ -62,35 +74,34 @@ export function useTreeSearch({
 
   // Debounced search
   useEffect(() => {
-    if (!showSearch) return;
-    if (!searchQuery.trim()) {
-      setSearchResults(null);
-      setIsSearching(false);
-      return;
-    }
-    setIsSearching(true);
+    if (!searchContext) return;
+    const { projectId, query, accessToken, branch } = searchContext;
+    let isCurrent = true;
     const timer = setTimeout(async () => {
+      let results: EntitySearchResult[];
       try {
         const response = await projectOntologyApi.searchEntities(
           projectId,
-          searchQuery.trim(),
+          query,
           accessToken,
           branch,
         );
-        setSearchResults(response.results);
+        results = response.results;
       } catch {
-        setSearchResults([]);
-      } finally {
-        setIsSearching(false);
+        results = [];
       }
+      if (isCurrent) setSettledSearch({ context: searchContext, results });
     }, 300);
-    return () => clearTimeout(timer);
-  }, [searchQuery, showSearch, projectId, accessToken, branch]);
+    return () => {
+      isCurrent = false;
+      clearTimeout(timer);
+    };
+  }, [searchContext]);
 
   return {
     showSearch,
     searchQuery,
-    searchResults,
+    searchResults: isSearching ? pendingSearchResults : activeResults,
     isSearching,
     searchInputRef,
     toggleSearch,
