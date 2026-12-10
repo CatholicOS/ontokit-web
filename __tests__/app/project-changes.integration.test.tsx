@@ -622,6 +622,65 @@ describe("project Changes page", () => {
     expect(requests.map((params) => params.get("cursor"))).toEqual([null, "next", "next"]);
   });
 
+  it.each(["success", "stale cursor", "restart"] as const)(
+    "preserves the new window's pagination when the previous window's %s arrives late",
+    async (outcome) => {
+      // Preload the new window so switching back can retain the focused button.
+      client.setDefaultOptions({ queries: { retry: false, gcTime: Infinity } });
+      navigation.search = "?days=30";
+      const resetQueries = vi.spyOn(client, "resetQueries");
+      let release!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => { release = resolve; });
+      let oldCursorRequested = false;
+      respond = (params) => {
+        const cursor = params.get("cursor");
+        if (params.get("days") === "30") {
+          return cursor
+            ? json({ ...changes, items: [renewal], next_cursor: "new-final" })
+            : json({ ...changes, items: [lease], next_cursor: "new-next" });
+        }
+        if (cursor) {
+          oldCursorRequested = true;
+          return outcome === "restart" ? json({ detail: "Invalid cursor" }, 422) : pending;
+        }
+        if (oldCursorRequested) return pending;
+        return json({ ...changes, items: [lease, legacyTenant], next_cursor: "old-next" });
+      };
+      const { rerender } = render(page());
+      await screen.findByRole("button", { name: "Load more" });
+
+      fireEvent.click(screen.getByRole("radio", { name: "7 days" }));
+      rerender(page());
+      const oldButton = await screen.findByRole("button", { name: "Load more" });
+      oldButton.focus();
+      fireEvent.click(oldButton);
+      await waitFor(() => expect(oldCursorRequested).toBe(true));
+      if (outcome === "restart") {
+        await waitFor(() => expect(requests.filter((params) => params.get("days") === "7" && !params.has("cursor"))).toHaveLength(2));
+      }
+
+      fireEvent.click(screen.getByRole("radio", { name: "30 days" }));
+      rerender(page());
+      const newButton = await screen.findByRole("button", { name: "Load more" });
+      if (outcome !== "restart") expect(newButton).toBe(oldButton);
+      newButton.focus();
+      fireEvent.click(newButton);
+      await waitFor(() => expect(screen.getByRole("status").textContent).toBe("1 more change loaded."));
+
+      await act(async () => {
+        release(outcome === "stale cursor"
+          ? json({ detail: "Invalid cursor" }, 422)
+          : json({ ...changes, items: [renewal] }));
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+
+      expect(screen.getByRole("status").textContent).toBe("1 more change loaded.");
+      expect(document.activeElement).toBe(newButton);
+      expect(resetQueries).toHaveBeenCalledTimes(outcome === "restart" ? 1 : 0);
+      expect(screen.getByRole("link", { name: renewal.label! })).toBeDefined();
+    },
+  );
+
   it("restarts from the first page after a stale cursor and keeps the active filters", async () => {
     const user = userEvent.setup();
     navigation.search = "?days=30&branch=review&origin=human&entity_type=class&author=reviewer";

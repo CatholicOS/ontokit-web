@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useSession } from "next-auth/react";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -123,6 +123,16 @@ export default function ProjectChangesPage() {
     ? paginationNotice
     : undefined;
 
+  const viewKey = JSON.stringify([id, !!session?.accessToken, windowFilters, selected, waitingForAuthors]);
+  const activeView = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    // Returning to the same filters starts a new view for pending pagination.
+    activeView.current = Symbol();
+    return () => {
+      activeView.current = null;
+    };
+  }, [viewKey]);
+
   function updateUrl(update: (next: URLSearchParams) => void) {
     const next = new URLSearchParams(searchParams.toString());
     update(next);
@@ -151,10 +161,11 @@ export default function ProjectChangesPage() {
   }
 
   async function loadMore(button: HTMLButtonElement) {
-    if (feed.isFetching || !hasMoreMatches) return;
+    const view = activeView.current;
+    if (!view || feed.isFetching || !hasMoreMatches) return;
     try {
       const { data } = await feed.fetchNextPage({ throwOnError: true });
-      if (!data) return;
+      if (view !== activeView.current || !data) return;
       const added = matchingItems(data.pages, selected.net_change).length - items.length;
       setPaginationNotice({
         pages: data.pages,
@@ -162,10 +173,10 @@ export default function ProjectChangesPage() {
         message: `${added} more ${added === 1 ? "change" : "changes"} loaded.`,
       });
     } catch (error) {
-      if (!isChangesValidationError(error)) return;
+      if (view !== activeView.current || !isChangesValidationError(error)) return;
       if (document.activeElement === button) resultsHeading.current?.focus();
       const data = await feed.restartFromFirstPage();
-      if (!data) return;
+      if (view !== activeView.current || !data) return;
       setPaginationNotice({
         pages: data.pages,
         kinds,
