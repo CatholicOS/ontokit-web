@@ -60,6 +60,117 @@ async function savePanel() {
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await screen.findByText("Saved");
 }
+
+const targetIri = "https://example.test/Reference";
+const originalContext = { ...scope, accessToken: "synthetic-original-access" };
+
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}
+
+function relationshipLabelPanel(canEdit: boolean) {
+  currentDetail.annotations!.push({
+    property_iri: "http://www.w3.org/2000/01/rdf-schema#seeAlso",
+    property_label: "See Also",
+    values: [{ value: targetIri, lang: "" }],
+  });
+  const { wrapper } = llmHookHarness();
+  const save = vi.fn(async () => {});
+  const panel = (context: typeof originalContext) => (
+    <TooltipProvider><ToastProvider>
+      <ClassDetailPanel {...context} classIri={iri} canEdit={canEdit} onUpdateClass={save} />
+    </ToastProvider></TooltipProvider>
+  );
+  const view = render(panel(originalContext), { wrapper });
+  return (context: typeof originalContext) => view.rerender(panel(context));
+}
+
+function expectDraftTargetLabel(context: typeof originalContext, label: string) {
+  fireEvent.blur(screen.getByRole("textbox", { name: "Primary label (en)" }));
+  const draft = useDraftStore.getState().getDraft(draftKey(context.projectId, context.branch, iri));
+  expect(draft?.relationships[0].targets).toEqual([{ iri: targetIri, label }]);
+}
+
+describe("relationship labels across lookup contexts", () => {
+  it.each([
+    { change: "branch", context: { branch: "feature" }, canEdit: false },
+    { change: "branch", context: { branch: "feature" }, canEdit: true },
+    { change: "project", context: { projectId: "another-project" }, canEdit: false },
+    { change: "access token", context: { accessToken: "synthetic-new-access" }, canEdit: false },
+  ])("clears a cached label after a $change change (editing: $canEdit)", async ({ context, canEdit }) => {
+    const nextContext = { ...originalContext, ...context };
+    const nextLabel = deferredResponse();
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation((input, init) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith(encodeURIComponent(targetIri))) return original(input, init);
+
+      const isOriginal = url.searchParams.get("branch") === originalContext.branch &&
+        url.pathname.includes(`/projects/${originalContext.projectId}/`) &&
+        new Headers(init?.headers).get("Authorization") === `Bearer ${originalContext.accessToken}`;
+      return isOriginal
+        ? Promise.resolve(jsonResponse({ ...detail(), iri: targetIri, labels: [{ value: "Original label", lang: "en" }] }))
+        : nextLabel.promise;
+    });
+
+    const changeContext = relationshipLabelPanel(canEdit);
+    await screen.findByRole("button", { name: "Original label" });
+    changeContext(nextContext);
+    expect((await screen.findByTitle(targetIri)).textContent).toBe("Reference");
+    if (canEdit) expectDraftTargetLabel(nextContext, "Reference");
+
+    await act(async () => nextLabel.resolve(jsonResponse({
+      ...detail(), iri: targetIri, labels: [{ value: "Current label", lang: "en" }],
+    })));
+    expect((await screen.findByRole("button", { name: "Current label" })).title).toBe(targetIri);
+    if (canEdit) expectDraftTargetLabel(nextContext, "Current label");
+  });
+
+  it.each([false, true])("ignores a late old-branch label while current search is pending (editing: %s)", async (canEdit) => {
+    const nextContext = { ...originalContext, branch: "feature" };
+    const oldLookup = deferredResponse();
+    const activeSearch = deferredResponse();
+    const original = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation((input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith(encodeURIComponent(targetIri))) {
+        return url.searchParams.get("branch") === originalContext.branch
+          ? oldLookup.promise
+          : Promise.resolve(jsonResponse({ detail: "Class not found" }, 404));
+      }
+      if (url.pathname.endsWith("/ontology/search")) return activeSearch.promise;
+      return original(input, init);
+    });
+
+    const requested = (path: string, branch: string) => fetcher.mock.calls.some(([input]) => {
+      const url = new URL(String(input));
+      return url.pathname.endsWith(path) && url.searchParams.get("branch") === branch;
+    });
+    const changeContext = relationshipLabelPanel(canEdit);
+    await waitFor(() => expect(requested(encodeURIComponent(targetIri), originalContext.branch)).toBe(true));
+    changeContext(nextContext);
+    await waitFor(() => expect(requested("/ontology/search", nextContext.branch)).toBe(true));
+    expect((await screen.findByTitle(targetIri)).textContent).toBe("Reference");
+
+    await act(async () => oldLookup.resolve(jsonResponse({
+      ...detail(), iri: targetIri, labels: [{ value: "Late original label", lang: "en" }],
+    })));
+    expect(screen.getByTitle(targetIri).textContent).toBe("Reference");
+    if (canEdit) expectDraftTargetLabel(nextContext, "Reference");
+
+    await act(async () => activeSearch.resolve(jsonResponse({ results: [
+      { iri: "https://unrelated.test/Reference", label: "Unrelated result", entity_type: "individual", deprecated: false },
+      { iri: targetIri, label: "Current search label", entity_type: "individual", deprecated: false },
+    ], total: 2 })));
+    expect((await screen.findByRole("button", { name: "Current search label" })).title).toBe(targetIri);
+    if (canEdit) expectDraftTargetLabel(nextContext, "Current search label");
+  });
+});
+
 describe("class panel remaining real acceptance and request boundaries", () => {
   it.each(["remove", "change predicate"])("persists relationship %s while preserving another relationship and annotation", async action => {
     const seeAlso = "http://www.w3.org/2000/01/rdf-schema#seeAlso";

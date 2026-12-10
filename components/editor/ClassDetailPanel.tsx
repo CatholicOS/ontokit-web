@@ -188,14 +188,25 @@ function ClassDetailContent({
   const subclassTrigger = useRef<HTMLButtonElement>(null);
   const siblingTrigger = useRef<HTMLButtonElement>(null);
   const treeRequests = useRef({ children: false, siblings: false });
-  const detailKey = JSON.stringify([projectId, branch, classIri]);
+  const relationshipLabelScope = useMemo(
+    () => ({ projectId, branch, accessToken }),
+    [projectId, branch, accessToken],
+  );
+  const detailKey = useMemo(
+    () => ({ scope: relationshipLabelScope, classIri }),
+    [relationshipLabelScope, classIri],
+  );
   const reviewRevision = reviewDetail?.revision;
-  const [detailResult, setDetailResult] = useState<{ key: string; detail: OWLClassDetail } | null>(null);
+  const [detailResult, setDetailResult] = useState<{ key: typeof detailKey; detail: OWLClassDetail } | null>(null);
   const classDetail = detailResult?.key === detailKey ? detailResult.detail : null;
   const [classIssues, setClassIssues] = useState<LintIssue[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [resolvedTargetLabels, setResolvedTargetLabels] = useState<Record<string, string>>({});
+  const [targetLabelCache, setTargetLabelCache] = useState<{
+    scope: typeof relationshipLabelScope;
+    labels: Record<string, string>;
+  }>({ scope: relationshipLabelScope, labels: {} });
+  const resolvedTargetLabels = targetLabelCache.labels;
   const [requestedTranslation, setRequestedTranslation] = useState<OnDemandTranslationPredicate | null>(null);
   const [failedTranslation, setFailedTranslation] = useState<OnDemandTranslationPredicate | null>(null);
   const { announce } = useAnnounce();
@@ -268,6 +279,15 @@ function ClassDetailContent({
   const [editAnnotations, setEditAnnotations] = useState<AnnotationUpdate[]>([]);
   const [editRelationships, setEditRelationships] = useState<RelationshipGroup[]>([]);
   const [showParentPicker, setShowParentPicker] = useState(false);
+
+  // Reset labels before rendering another context, including labels copied into a draft.
+  if (targetLabelCache.scope !== relationshipLabelScope) {
+    setTargetLabelCache({ scope: relationshipLabelScope, labels: {} });
+    setEditRelationships((groups) => groups.map((group) => ({
+      ...group,
+      targets: group.targets.map((target) => ({ ...target, label: getLocalName(target.iri) })),
+    })));
+  }
 
   const editInitializedRef = useRef(false);
 
@@ -484,6 +504,7 @@ function ClassDetailContent({
   // Resolve labels for relationship target IRIs
   useEffect(() => {
     if (!classDetail?.annotations) return;
+    const { projectId, branch, accessToken } = relationshipLabelScope;
 
     const targetIris: string[] = [];
     for (const a of classDetail.annotations) {
@@ -511,6 +532,7 @@ function ClassDetailContent({
           } catch {
             // Not a class — fall through to entity search
           }
+          if (cancelled) return;
           // Fallback: search by local name to resolve individuals/properties
           try {
             const localName = getLocalName(iri);
@@ -523,13 +545,15 @@ function ClassDetailContent({
         }),
       );
       if (!cancelled && Object.keys(newLabels).length > 0) {
-        setResolvedTargetLabels((prev) => ({ ...prev, ...newLabels }));
+        setTargetLabelCache((prev) => prev.scope === relationshipLabelScope
+          ? { ...prev, labels: { ...prev.labels, ...newLabels } }
+          : prev);
       }
     };
 
     resolveLabels();
     return () => { cancelled = true; };
-  }, [classDetail, projectId, accessToken, branch]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [classDetail, relationshipLabelScope]); // eslint-disable-line react-hooks/exhaustive-deps -- Cache writes should not restart lookups.
 
   // Patch relationship target labels when async resolution finishes
   useEffect(() => {
