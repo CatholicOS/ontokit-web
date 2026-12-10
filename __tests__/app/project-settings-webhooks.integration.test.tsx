@@ -122,11 +122,22 @@ describe('webhook settings through the real settings route and GitHub HTTP clien
 
   it('recovers from automatic and manual setup HTTP failures', async () => {
     const h = mount(); h.fail('setup'); const ui = await section();
-    fireEvent.click(ui.getByRole('checkbox')); await ui.findByText('Setup refused');
-    fireEvent.click(ui.getByRole('button', { name: 'Retry auto-setup' }));
-    await waitFor(() => expect(setups(h)).toHaveLength(2)); await ui.findByText('Setup refused');
-    h.fail(null); fireEvent.click(ui.getByRole('button', { name: 'Retry auto-setup' }));
-    await ui.findByText('Webhook configured on GitHub'); expect(setups(h)).toHaveLength(3);
+    fireEvent.click(ui.getByRole('checkbox'));
+    await ui.findByText('Setup refused');
+    const firstRetry = await ui.findByRole('button', { name: 'Retry auto-setup' });
+    expect(setups(h)).toHaveLength(1);
+    fireEvent.click(firstRetry);
+
+    // The two failures use the same message, so verify the first one cleared.
+    expect(ui.queryByText('Setup refused')).toBeNull();
+    await ui.findByText('Setup refused');
+    const secondRetry = await ui.findByRole('button', { name: 'Retry auto-setup' });
+    expect(setups(h)).toHaveLength(2);
+
+    h.fail(null);
+    fireEvent.click(secondRetry);
+    await ui.findByText('Webhook configured on GitHub');
+    expect(setups(h)).toHaveLength(3);
   });
 
   it('offers fallback when enabling fails and clears the error on retry', async () => {
