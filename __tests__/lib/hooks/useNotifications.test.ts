@@ -58,6 +58,20 @@ const mockNotifications: NotificationListResponse = {
   unread_count: 1,
 };
 
+const twoUnread: NotificationListResponse = {
+  ...mockNotifications,
+  items: mockNotifications.items.map((notification) => ({ ...notification, is_read: false })),
+  unread_count: 2,
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
+
 describe("useNotifications", () => {
   beforeEach(() => {
     vi.resetAllMocks();
@@ -97,32 +111,150 @@ describe("useNotifications", () => {
     expect(result.current.notifications).toEqual([]);
   });
 
-  it("markAsRead updates state optimistically", async () => {
+  it("decrements once for repeated successful reads and reconciles the server count", async () => {
+    const firstList = deferred<NotificationListResponse>();
+    const secondList = deferred<NotificationListResponse>();
+    mockedList.mockResolvedValueOnce(twoUnread)
+      .mockReturnValueOnce(firstList.promise)
+      .mockReturnValueOnce(secondList.promise);
     const { result } = renderHook(() => useNotifications());
 
-    await waitFor(() => expect(result.current.notifications.length).toBe(2));
+    await waitFor(() => expect(result.current.unreadCount).toBe(2));
 
     await act(async () => {
       await result.current.markAsRead("n1");
     });
 
     expect(mockedMarkAsRead).toHaveBeenCalledWith("n1", "test-token");
-    expect(result.current.notifications.find((n) => n.id === "n1")?.is_read).toBe(true);
-    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.notifications[0].is_read).toBe(true);
+    expect(result.current.unreadCount).toBe(1);
+
+    await act(async () => {
+      await result.current.markAsRead("n1");
+    });
+
+    expect(mockedMarkAsRead).toHaveBeenCalledTimes(2);
+    expect(result.current.unreadCount).toBe(1);
+
+    const serverItems = twoUnread.items.map((notification) =>
+      notification.id === "n1" ? { ...notification, is_read: true } : notification,
+    );
+    await act(async () => {
+      secondList.resolve({ items: serverItems, total: 6, unread_count: 5 });
+    });
+    expect(result.current.notifications).toEqual(serverItems);
+    expect(result.current.unreadCount).toBe(5);
+
+    await act(async () => {
+      firstList.resolve({ items: serverItems, total: 2, unread_count: 1 });
+    });
+    expect(result.current.unreadCount).toBe(5);
   });
 
-  it("markAllAsRead updates all notifications", async () => {
+  it.each([
+    { firstId: "n1", expectedCount: 1, expectedRead: [true, false] },
+    { firstId: "n2", expectedCount: 0, expectedRead: [true, true] },
+  ])("handles overlapping reads of $firstId and n1", async ({ firstId, expectedCount, expectedRead }) => {
+    const firstRead = deferred<void>();
+    const secondRead = deferred<void>();
+    const firstList = deferred<NotificationListResponse>();
+    const secondList = deferred<NotificationListResponse>();
+    mockedMarkAsRead.mockReturnValueOnce(firstRead.promise).mockReturnValueOnce(secondRead.promise);
+    mockedList.mockResolvedValueOnce(twoUnread)
+      .mockReturnValueOnce(firstList.promise)
+      .mockReturnValueOnce(secondList.promise);
     const { result } = renderHook(() => useNotifications());
+    await waitFor(() => expect(result.current.unreadCount).toBe(2));
 
-    await waitFor(() => expect(result.current.notifications.length).toBe(2));
+    act(() => {
+      void result.current.markAsRead(firstId);
+      void result.current.markAsRead("n1");
+    });
+    await act(async () => secondRead.resolve());
+    expect(result.current.unreadCount).toBe(1);
+    await act(async () => firstRead.resolve());
+
+    expect(result.current.notifications.map((notification) => notification.is_read)).toEqual(expectedRead);
+    expect(result.current.unreadCount).toBe(expectedCount);
+    await act(async () => {
+      firstList.resolve(twoUnread);
+      secondList.resolve({
+        ...twoUnread,
+        items: twoUnread.items.map((notification, index) => ({ ...notification, is_read: expectedRead[index] })),
+        unread_count: expectedCount,
+      });
+    });
+    expect(result.current.unreadCount).toBe(expectedCount);
+  });
+
+  it("ignores a list started before mark-all and reconciles with the current list", async () => {
+    const staleList = deferred<NotificationListResponse>();
+    const freshList = deferred<NotificationListResponse>();
+    mockedList.mockResolvedValueOnce(twoUnread)
+      .mockReturnValueOnce(staleList.promise)
+      .mockReturnValueOnce(freshList.promise);
+    const { result } = renderHook(() => useNotifications());
+    await waitFor(() => expect(result.current.unreadCount).toBe(2));
+    act(() => {
+      result.current.refetch();
+    });
+    expect(result.current.isLoading).toBe(true);
 
     await act(async () => {
       await result.current.markAllAsRead();
     });
-
     expect(mockedMarkAllAsRead).toHaveBeenCalledWith("test-token");
     expect(result.current.notifications.every((n) => n.is_read)).toBe(true);
     expect(result.current.unreadCount).toBe(0);
+
+    await act(async () => staleList.resolve(twoUnread));
+    expect(result.current.notifications.every((n) => n.is_read)).toBe(true);
+    expect(result.current.unreadCount).toBe(0);
+    expect(result.current.isLoading).toBe(true);
+
+    await act(async () => freshList.resolve(mockNotifications));
+    expect(result.current.notifications).toEqual(mockNotifications.items);
+    expect(result.current.unreadCount).toBe(1);
+    expect(result.current.isLoading).toBe(false);
+  });
+
+  it("retains state and skips reconciliation when read mutations fail", async () => {
+    mockedMarkAsRead.mockRejectedValueOnce(new Error("Single read failed"));
+    mockedMarkAllAsRead.mockRejectedValueOnce(new Error("Mark all failed"));
+    const { result } = renderHook(() => useNotifications());
+    await waitFor(() => expect(result.current.unreadCount).toBe(1));
+
+    await act(async () => {
+      await result.current.markAsRead("n1");
+      await result.current.markAllAsRead();
+    });
+
+    expect(result.current.notifications).toEqual(mockNotifications.items);
+    expect(result.current.unreadCount).toBe(1);
+    expect(mockedList).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a read that completes after the account changes", async () => {
+    const read = deferred<void>();
+    mockedMarkAsRead.mockReturnValueOnce(read.promise);
+    const { result, rerender } = renderHook(() => useNotifications());
+    await waitFor(() => expect(result.current.unreadCount).toBe(1));
+    act(() => {
+      void result.current.markAsRead("n1");
+    });
+
+    mockedUseSession.mockReturnValue({
+      data: { ...mockSession, accessToken: "other-token" },
+      status: "authenticated",
+    });
+    mockedList.mockResolvedValueOnce(twoUnread);
+    rerender();
+    await waitFor(() => expect(result.current.unreadCount).toBe(2));
+    await act(async () => read.resolve());
+
+    expect(result.current.notifications).toEqual(twoUnread.items);
+    expect(result.current.unreadCount).toBe(2);
+    expect(mockedList.mock.calls).toEqual([["test-token"], ["other-token"]]);
   });
 
   it("refetches on custom event dispatch", async () => {

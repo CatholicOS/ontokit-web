@@ -10,6 +10,7 @@ import {
 export const NOTIFICATIONS_CHANGED_EVENT = "notifications:changed";
 
 const POLL_INTERVAL = 30_000; // 30 seconds
+const EMPTY_NOTIFICATIONS = { notifications: [] as Notification[], unreadCount: 0 };
 
 export interface UseNotificationsReturn {
   notifications: Notification[];
@@ -22,8 +23,7 @@ export interface UseNotificationsReturn {
 
 export function useNotifications(): UseNotificationsReturn {
   const { data: session, status } = useSession();
-  const [notifications, setNotifications] = useState<Notification[]>([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const [{ notifications, unreadCount }, setNotificationState] = useState(EMPTY_NOTIFICATIONS);
   const [isLoading, setIsLoading] = useState(false);
   const stopPollingRef = useRef(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -33,8 +33,7 @@ export function useNotifications(): UseNotificationsReturn {
   useEffect(() => {
     const scope = ++scopeRef.current;
     stopPollingRef.current = false;
-    setNotifications([]);
-    setUnreadCount(0);
+    setNotificationState(EMPTY_NOTIFICATIONS);
     setIsLoading(false);
     return () => { scopeRef.current = scope + 1; };
   }, [session?.accessToken, status]);
@@ -49,8 +48,7 @@ export function useNotifications(): UseNotificationsReturn {
       setIsLoading(true);
       const response = await notificationsApi.list(session.accessToken);
       if (!isCurrent()) return;
-      setNotifications(response.items);
-      setUnreadCount(response.unread_count);
+      setNotificationState({ notifications: response.items, unreadCount: response.unread_count });
     } catch (err) {
       if (!isCurrent()) return;
       // Stop polling on 401 (expired session)
@@ -85,14 +83,22 @@ export function useNotifications(): UseNotificationsReturn {
     try {
       await notificationsApi.markAsRead(id, session.accessToken);
       if (scope !== scopeRef.current) return;
-      setNotifications((prev) =>
-        prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)),
-      );
-      setUnreadCount((c) => Math.max(0, c - 1));
+      setNotificationState((prev) => {
+        const notification = prev.notifications.find((item) => item.id === id);
+        if (!notification || notification.is_read) return prev;
+        return {
+          notifications: prev.notifications.map((item) =>
+            item.id === id ? { ...item, is_read: true } : item,
+          ),
+          unreadCount: Math.max(0, prev.unreadCount - 1),
+        };
+      });
+      // Starting a fresh list supersedes requests made before the read succeeded.
+      void fetchNotifications();
     } catch {
       // Silently fail — not critical
     }
-  }, [session?.accessToken]);
+  }, [session?.accessToken, fetchNotifications]);
 
   const markAllAsRead = useCallback(async () => {
     if (!session?.accessToken) return;
@@ -100,12 +106,15 @@ export function useNotifications(): UseNotificationsReturn {
     try {
       await notificationsApi.markAllAsRead(session.accessToken);
       if (scope !== scopeRef.current) return;
-      setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
-      setUnreadCount(0);
+      setNotificationState((prev) => ({
+        notifications: prev.notifications.map((item) => ({ ...item, is_read: true })),
+        unreadCount: 0,
+      }));
+      void fetchNotifications();
     } catch {
       // Silently fail
     }
-  }, [session?.accessToken]);
+  }, [session?.accessToken, fetchNotifications]);
 
   return {
     notifications,
