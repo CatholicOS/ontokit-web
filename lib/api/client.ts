@@ -117,6 +117,23 @@ export interface RequestOptions extends RequestInit {
   retryOn5xx?: boolean;
 }
 
+function waitForRetry(delayMs: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function request<T>(
   endpoint: string,
   options: RequestOptions = {}
@@ -151,16 +168,14 @@ async function request<T>(
 
   // Retry loop for 5xx errors (max 2 retries with exponential backoff)
   for (let attempt = 0; attempt <= 2; attempt++) {
+    externalSignal?.throwIfAborted();
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30000);
 
     // Forward the caller's abort (e.g. navigating away cancels an in-flight
     // suggestion request) onto the per-attempt timeout controller.
     const onExternalAbort = () => controller.abort();
-    if (externalSignal) {
-      if (externalSignal.aborted) controller.abort();
-      else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
-    }
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
 
     try {
       const response = await fetch(url.toString(), {
@@ -185,15 +200,14 @@ async function request<T>(
 
       return JSON.parse(text);
     } catch (error) {
-      if (retryOn5xx && error instanceof ApiError && error.status >= 500 && attempt < 2) {
-        await new Promise((r) => setTimeout(r, 1000 * Math.pow(2, attempt)));
-        continue;
-      }
-      throw error;
+      const shouldRetry = retryOn5xx && error instanceof ApiError && error.status >= 500 && attempt < 2;
+      if (!shouldRetry) throw error;
     } finally {
       clearTimeout(timeoutId);
       externalSignal?.removeEventListener("abort", onExternalAbort);
     }
+
+    await waitForRetry(1000 * Math.pow(2, attempt), externalSignal);
   }
 
   // This should never be reached due to the throw in the catch block,

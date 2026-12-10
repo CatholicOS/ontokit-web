@@ -42,13 +42,16 @@ describe('HTTP error contracts through the real domain and transport client', ()
     expect(getSourceRevisionConflict(error)).toBeNull();
   });
 
-  it('forwards an already-aborted signal without losing cancellation or leaking listeners', async () => {
-    const controller = new AbortController(); controller.abort();
+  it('rejects an already-aborted signal without calling fetch or attaching a listener', async () => {
+    const controller = new AbortController();
+    controller.abort();
     const add = vi.spyOn(controller.signal, 'addEventListener');
-    const fetcher = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => { init?.signal?.throwIfAborted(); return Response.json({}); });
+    const fetcher = vi.fn(async () => Response.json({}));
     vi.stubGlobal('fetch', fetcher);
+
     await expect(api.get('/api/v1/projects/project', { signal: controller.signal })).rejects.toHaveProperty('name', 'AbortError');
-    expect(fetcher).toHaveBeenCalledOnce(); expect(add).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(add).not.toHaveBeenCalled();
   });
 
   it('uploads multipart data with defined query values and leaves the boundary to the browser', async () => {

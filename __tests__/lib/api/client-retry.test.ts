@@ -24,7 +24,7 @@ describe("request retryOn5xx opt-out", () => {
     mockFetch.mockResolvedValue(mock5xx());
 
     await expect(
-      api.post("/api/v1/pr-party/cards/c1/actions", { a: 1 }, { retryOn5xx: false })
+      api.get("/api/v1/flaky", { retryOn5xx: false })
     ).rejects.toThrow(ApiError);
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -61,7 +61,70 @@ describe("request retry defaults", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("rejects an already-aborted request before calling fetch", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    mockFetch.mockResolvedValue({ ok: true, text: () => Promise.resolve("{}") });
+
+    await expect(api.get("/api/v1/flaky", { signal: controller.signal }))
+      .rejects.toBe(controller.signal.reason);
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    { attempt: 1, elapsed: 500 },
+    { attempt: 2, elapsed: 1500 },
+  ])("cancels during retry delay $attempt", async ({ attempt, elapsed }) => {
+    const controller = new AbortController();
+    const add = vi.spyOn(controller.signal, "addEventListener");
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    mockFetch.mockResolvedValue(mock5xx());
+
+    const onRejected = vi.fn();
+    void api.get("/api/v1/flaky", { signal: controller.signal }).catch(onRejected);
+    await vi.advanceTimersByTimeAsync(elapsed);
+    expect(mockFetch).toHaveBeenCalledTimes(attempt);
+
+    const reason = new Error("caller cancelled");
+    controller.abort(reason);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(onRejected).toHaveBeenCalledExactlyOnceWith(reason);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(remove.mock.calls).toEqual(add.mock.calls.map(([type, listener]) => [type, listener]));
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(mockFetch).toHaveBeenCalledTimes(attempt);
+  });
+
+  it("recovers after both retry delays when the caller signal stays live", async () => {
+    const controller = new AbortController();
+    const add = vi.spyOn(controller.signal, "addEventListener");
+    const remove = vi.spyOn(controller.signal, "removeEventListener");
+    mockFetch
+      .mockResolvedValueOnce(mock5xx())
+      .mockResolvedValueOnce(mock5xx())
+      .mockResolvedValueOnce({ ok: true, text: () => Promise.resolve('{"ok":true}') });
+
+    const request = api.get("/api/v1/flaky", { signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(999);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(request).resolves.toEqual({ ok: true });
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(remove.mock.calls).toEqual(add.mock.calls.map(([type, listener]) => [type, listener]));
   });
 
   it("retries GET 5xx responses three times by default", async () => {
